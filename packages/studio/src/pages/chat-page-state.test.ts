@@ -208,6 +208,19 @@ describe("buildChatPageModelGroups", () => {
 });
 
 describe("pickModelSelection", () => {
+  it("does not auto-activate a staged vLLM model or select cloud groups in local-only mode", () => {
+    const services = [
+      { service: "vllm", label: "vLLM", connected: true },
+      { service: "google", label: "Google", connected: true },
+    ];
+    const models = { vllm: [{ id: "local-8b" }], google: [{ id: "gemini-2.5-pro" }] };
+    const local = { service: "vllm", model: "local-8b", localOnly: true };
+    const groups = buildChatPageModelGroups(services, models, local);
+    expect(groups.map(group => group.service)).toEqual(["vllm"]);
+    expect(pickModelSelection(groups, null, null, { service: "google", model: "gemini-2.5-pro" })).toBeNull();
+    expect(pickModelSelection(groups, "gemini-2.5-pro", "google", local)).toEqual({ service: "vllm", model: "local-8b" });
+  });
+
   const grouped = [
     {
       service: "google",

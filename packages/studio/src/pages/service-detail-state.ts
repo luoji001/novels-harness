@@ -1,5 +1,8 @@
 import { fetchJson } from "../hooks/use-api";
 import type { LLMApiFormat } from "@actalk/inkos-core/llm/api-format";
+import type { VllmSettings } from "@actalk/inkos-core";
+
+export type VllmForm = Omit<VllmSettings, "modelOverrides">;
 
 export type { LLMApiFormat } from "@actalk/inkos-core/llm/api-format";
 
@@ -91,6 +94,7 @@ export async function probeServiceForDetail(
     readonly stream: boolean;
     readonly baseUrl?: string;
     readonly preferredModel?: string;
+    readonly vllm?: VllmForm;
   },
   deps?: { readonly fetchJsonImpl?: JsonFetcher },
 ): Promise<ServiceProbeResponse> {
@@ -158,6 +162,7 @@ export async function saveServiceConfig(args: {
   readonly apiFormat: LLMApiFormat;
   readonly stream: boolean;
   readonly temperature: string;
+  readonly vllm?: VllmForm;
   readonly detectedModel: string;
   readonly configuredModels?: ReadonlyArray<ServiceDetailModelInfo | string>;
   readonly verifiedProbe?: ServiceDetailVerifiedProbe | null;
@@ -173,6 +178,27 @@ export async function saveServiceConfig(args: {
   const temperature = args.temperature.trim() ? Number(args.temperature) : undefined;
   if (temperature !== undefined && (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)) {
     return { status: { state: "error", message: "温度须为 0 到 2，留空使用模型默认值" }, detectedModel: "", detectedConfig: null };
+  }
+
+  if (args.serviceId === "vllm") {
+    // Allow staging the local deployment before installing the model. Neither
+    // saving a draft nor probing a server selects it as the writing service.
+    const models = mergeServiceDetailModels(args.configuredModels);
+    if (!args.vllm || !trimmedBaseUrl || !models.length) {
+      return { status: { state: "error", message: "请填写 vLLM 地址并添加至少一个模型 ID" }, detectedModel: "", detectedConfig: null };
+    }
+    await fetchJsonImpl("/services/config", {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ services: [{
+        service: "vllm", baseUrl: trimmedBaseUrl, models: models.map(m => m.id),
+        apiFormat: "chat", stream: false, temperature: temperature ?? null,
+        vllm: { ...args.vllm, fallbackModel: args.vllm.fallbackModel?.trim() || null },
+      }] }),
+    });
+    await fetchJsonImpl("/services/vllm/secret", {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ apiKey: trimmedKey }),
+    });
+    return { status: { state: "saved" }, detectedModel: "", detectedConfig: null };
   }
 
   if (!trimmedKey && !args.isCustom && !args.apiKeyOptional) {

@@ -52,6 +52,7 @@ import {
   type CoverProviderPreset,
 } from "../llm/cover-providers.js";
 import { loadSecrets } from "../llm/secrets.js";
+import { isLocalModelRun, isLocalOnly, vllmModelSettings } from "../llm/vllm.js";
 import type { Observation } from "../models/observation.js";
 import { ProjectConfigSchema } from "../models/project.js";
 import { StateManager } from "../state/manager.js";
@@ -281,6 +282,9 @@ function coverContextFromRequest(markdown: string, currentSources: readonly Cove
 export async function runShortFictionProduction(
   options: ShortFictionRunOptions,
 ): Promise<ShortFictionRunResult> {
+  if (options.cover !== false && vllmModelSettings(options.runtimes.writer?.client?._piModel)?.localOnly) {
+    options = { ...options, cover: false };
+  }
   const root = options.projectRoot;
   const providedStoryId = options.storyId
     ? safeSegment(options.storyId)
@@ -2053,6 +2057,14 @@ export async function resolveCoverGenerationRequest(input: {
   readonly coverModel?: string;
   readonly coverApiKeyEnv?: string;
 }): Promise<ShortFictionCoverRequest> {
+  const raw = await readFile(join(input.root, "inkos.json"), "utf8").catch(error => {
+    if (error.code !== "ENOENT") throw error;
+    return "{}";
+  });
+  const project = JSON.parse(raw);
+  if (isLocalModelRun() || (project.llm && isLocalOnly(project.llm))) {
+    throw new Error("vLLM localOnly: image generation is disabled");
+  }
   if (input.coverEndpoint || input.coverBaseUrl || process.env.INKOS_COVER_ENDPOINT || process.env.INKOS_COVER_BASE_URL) {
     const endpoint = resolveCoverEndpoint(input.coverEndpoint, input.coverBaseUrl);
     const baseUrl = input.coverBaseUrl || process.env.INKOS_COVER_BASE_URL || endpoint
@@ -2070,7 +2082,7 @@ export async function resolveCoverGenerationRequest(input: {
     };
   }
 
-  const projectCover = await readProjectCoverConfig(input.root);
+  const projectCover = readProjectCoverConfig(project);
   if (!projectCover) {
     throw new Error("cover endpoint is required. Configure cover generation in Studio or set INKOS_COVER_BASE_URL.");
   }
@@ -2092,12 +2104,12 @@ export async function resolveCoverGenerationRequest(input: {
   };
 }
 
-async function readProjectCoverConfig(root: string): Promise<{
+function readProjectCoverConfig(raw: unknown): {
   readonly service: string;
   readonly model?: string;
   readonly baseUrl?: string;
-} | undefined> {
-  const parsed = ProjectConfigSchema.parse(JSON.parse(await readFile(join(root, "inkos.json"), "utf-8")));
+} | undefined {
+  const parsed = ProjectConfigSchema.parse(raw);
   const cover = parsed.llm.cover;
   if (!cover) return undefined;
   const baseUrl = normalizeCoverBaseUrl(cover.baseUrl);

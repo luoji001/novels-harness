@@ -1,6 +1,7 @@
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { LLMServiceEntrySchema, ProjectConfigSchema, type LLMConfig, type ProjectConfig } from "../models/project.js";
+import { LLMServiceEntrySchema, ProjectConfigSchema, type LLMConfig, type LLMServiceEntry, type ProjectConfig } from "../models/project.js";
+import { vllmBaseUrl, vllmSettings } from "../llm/vllm.js";
 import { loadSecrets } from "../llm/secrets.js";
 import { getEndpoint } from "../llm/providers/index.js";
 import { guessServiceFromBaseUrl, resolveServicePreset, resolveServiceProviderFamily } from "../llm/service-presets.js";
@@ -90,7 +91,44 @@ export async function resolveEffectiveLLMConfig(
     llm.services = services;
   }
 
-  if (configMode === "studio-project") {
+  const env = mergedLLMEnv(input.envLayers);
+  const activeService = stringValue(llm.service) ?? services[0]?.service;
+  const cli = input.consumer === "studio" ? undefined : input.cli;
+  const requested = cli?.service ?? (input.consumer !== "studio" && activeService !== "vllm"
+    ? env.INKOS_LLM_SERVICE : undefined) ?? activeService;
+  if (activeService === "vllm" && requested !== "vllm" && vllmSettings({ services }).localOnly) {
+    throw new Error("vLLM localOnly: switch the project service explicitly before using a cloud service");
+  }
+
+  if (requested === "vllm") {
+    // A dedicated service must never inherit another provider's endpoint,
+    // headers, model overrides or credentials from the generic env layer.
+    const entry = services.find(service => service.service === "vllm");
+    const settings = vllmSettings({ services });
+    const savedUrl = entry?.baseUrl ?? (activeService === "vllm" ? stringValue(llm.baseUrl) : undefined);
+    const baseUrl = vllmBaseUrl(cli?.baseUrl ?? savedUrl, settings.localOnly);
+    const savedModel = activeService === "vllm" ? stringValue(llm.defaultModel) ?? stringValue(llm.model) : undefined;
+    const model = cli?.model ?? (savedModel && (!entry?.models?.length || entry.models.includes(savedModel))
+      ? savedModel : entry?.models?.[0] ?? "local-8b");
+    if (cli?.stream || (cli?.apiFormat && cli.apiFormat !== "chat") || entry?.stream || (entry?.apiFormat && entry.apiFormat !== "chat")) {
+      throw new Error("vLLM uses non-streaming Chat Completions");
+    }
+    const changedUrl = cli?.baseUrl && baseUrl !== vllmBaseUrl(savedUrl, settings.localOnly);
+    const keyEnv = cli?.apiKeyEnv ?? "VLLM_API_KEY";
+    const envKey = input.consumer !== "studio" && (!changedUrl || cli?.apiKeyEnv) ? env[keyEnv] : undefined;
+    const secret = !changedUrl && !cli?.apiKeyEnv ? await getStudioServiceApiKey(input.projectRoot, "vllm") : "";
+    Object.assign(llm, {
+      service: "vllm", provider: "openai", baseUrl, model, defaultModel: model,
+      configSource: "studio", apiFormat: "chat", stream: false,
+      apiKey: envKey || secret, temperature: entry?.temperature, thinkingBudget: 0,
+    });
+    for (const key of ["headers", "proxyUrl", "extra"]) delete llm[key];
+    config.modelOverrides = settings.modelOverrides;
+    diagnostics.serviceSource = cli?.service ? "cli" : activeService === "vllm" ? "project" : "env";
+    diagnostics.modelSource = cli?.model ? "cli" : "project";
+    diagnostics.apiKeySource = envKey ? cli?.apiKeyEnv ? "cli" : "env" : secret ? "studio-secret" : "default";
+    if (env.INKOS_DEFAULT_LANGUAGE && input.consumer !== "studio") config.language = env.INKOS_DEFAULT_LANGUAGE;
+  } else if (configMode === "studio-project") {
     warnIfStudioIgnoresEnv(input.envLayers, diagnostics);
     await applyProjectServiceConfig(config, llm, services, input.projectRoot, diagnostics, {
       requireApiKey: input.requireApiKey,
@@ -112,7 +150,9 @@ export async function resolveEffectiveLLMConfig(
   if (!apiKey && input.requireApiKey !== false && !isApiKeyOptionalForEndpoint({ provider, baseUrl })) {
     throw new LLMConfigurationError(
       "MISSING_API_KEY",
-      configMode === "studio-project"
+      llm.service === "vllm"
+        ? "vLLM API key missing. Save a dedicated vLLM secret in Studio, or set VLLM_API_KEY for CLI/daemon."
+        : configMode === "studio-project"
         ? "Studio LLM API key not set. Open Studio services and save an API key for the selected service."
         : "INKOS_LLM_API_KEY not set. Run 'inkos config set-global' or add it to project .env file.",
     );
@@ -371,7 +411,7 @@ async function getStudioServiceApiKey(projectRoot: string, serviceKey: string): 
   return secrets.services[serviceKey]?.apiKey ?? "";
 }
 
-function normalizeServiceEntries(raw: unknown): ServiceConfigEntry[] {
+function normalizeServiceEntries(raw: unknown): LLMServiceEntry[] {
   if (raw === undefined) return [];
   return LLMServiceEntrySchema.array().parse(raw);
 }
@@ -449,6 +489,7 @@ function modelBelongsToService(entry: ServiceConfigEntry, model: string): boolea
 const SERVICES_WITH_DYNAMIC_MODELS: ReadonlySet<string> = new Set([
   "ollama",
   "lmstudio",
+  "vllm",
   "openrouter",
   "newapi",
   "kkaiapi",

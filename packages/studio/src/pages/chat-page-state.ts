@@ -10,6 +10,7 @@ export interface ChatPageModelGroup {
 }
 
 export interface ChatPageModelPreference {
+  readonly localOnly?: boolean;
   readonly model?: string | null;
   readonly service?: string | null;
 }
@@ -105,6 +106,7 @@ export function buildChatPageModelGroups(
   const groups: ChatPageModelGroup[] = [];
   for (const svc of services) {
     if (!svc.connected) continue;
+    if (preference?.localOnly && svc.service !== "vllm") continue;
     const models = [...(modelsByService[svc.service] ?? [])];
     if (preferredModel && preferredService === svc.service && !hasModel(models, preferredModel)) {
       models.unshift({ id: preferredModel, name: preferredModel });
@@ -113,7 +115,7 @@ export function buildChatPageModelGroups(
     groups.push({ service: svc.service, label: svc.label, models });
   }
 
-  if (preferredModel && !preferredService && groups.length > 0) {
+  if (preferredModel && !preferredService && groups.length > 0 && groups[0].service !== "vllm") {
     const alreadyPresent = groups.some((group) => hasModel(group.models, preferredModel));
     if (!alreadyPresent) {
       groups[0] = {
@@ -154,16 +156,19 @@ export function pickModelSelection(
     if (preferredGroup && firstPreferredModel) {
       return { model: firstPreferredModel.id, service: preferredGroup.service };
     }
+    if (preferredService === "vllm") return null;
   }
 
   if (preferredModel) {
     for (const group of groupedModels) {
+      if (group.service === "vllm") continue;
       const exactModel = group.models.find((model) => model.id === preferredModel);
       if (exactModel) return { model: exactModel.id, service: group.service };
     }
   }
 
-  const firstGroup = groupedModels.find((group) => group.models.length > 0);
+  // Staging an offline vLLM deployment must not change the selected model.
+  const firstGroup = groupedModels.find((group) => group.service !== "vllm" && group.models.length > 0);
   const firstModel = firstGroup?.models[0];
   if (!firstGroup || !firstModel) return null;
   return { model: firstModel.id, service: firstGroup.service };

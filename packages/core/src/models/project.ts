@@ -1,6 +1,20 @@
 import { z } from "zod";
 import { LLM_API_FORMATS } from "../llm/api-format.js";
 
+export const VllmSettingsSchema = z.object({
+  contextWindow: z.number().int().positive().safe().default(32_768),
+  maxOutputTokens: z.number().int().positive().safe().default(8192),
+  maxRetries: z.number().int().min(0).max(5).default(2),
+  localOnly: z.boolean().default(true),
+  fallbackModel: z.string().trim().min(1).optional(),
+  modelOverrides: z.record(z.string().min(1), z.string().trim().min(1)).default({}),
+}).strict().refine(s => s.maxOutputTokens < s.contextWindow, {
+  message: "vLLM maxOutputTokens must be smaller than contextWindow",
+}).refine(s => !s.localOnly || !s.fallbackModel, {
+  message: "vLLM localOnly disables fallbackModel",
+});
+export type VllmSettings = z.infer<typeof VllmSettingsSchema>;
+
 export const LLMServiceEntrySchema = z.object({
   service: z.string().min(1),
   name: z.string().min(1).optional(),
@@ -9,7 +23,11 @@ export const LLMServiceEntrySchema = z.object({
   temperature: z.number().min(0).max(2).optional(),
   apiFormat: z.enum(LLM_API_FORMATS).optional(),
   stream: z.boolean().optional(),
-}).strict();
+  vllm: VllmSettingsSchema.optional(),
+}).strict().refine(entry => entry.service === "vllm" || !entry.vllm, {
+  message: "vllm settings are scoped to the vllm service",
+});
+export type LLMServiceEntry = z.infer<typeof LLMServiceEntrySchema>;
 
 const LLMCoverConfigSchema = z.object({
   service: z.enum(["kkaiapi", "openai", "google"]),

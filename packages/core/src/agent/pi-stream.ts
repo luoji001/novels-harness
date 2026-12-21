@@ -24,6 +24,7 @@ import {
   beginAgentModelCall,
 } from "../llm/agent-trajectory.js";
 import { fetchWithProxy } from "../utils/proxy-fetch.js";
+import { assertModelPolicy, postVllm, vllmModelSettings } from "../llm/vllm.js";
 import { applyModelRequestCapabilities } from "../llm/model-request-capabilities.js";
 
 type ResultStreamOptions = SimpleStreamOptions & {toolChoice?:unknown; requireToolAfterTruncation?:boolean; recoverCoordinatorLimit?:boolean;recoverOutputLimit?:boolean};
@@ -69,6 +70,10 @@ export function guardedPiStream<TApi extends Api>(
   emptyRetries = 1,
   deadlineOptions?: StreamDeadlineOptions,
 ): AssistantMessageEventStream {
+  assertModelPolicy(model);
+  if (model.provider === "vllm" && model.api === "openai-completions") {
+    return guardedPiNonStreaming(model, context, options, undefined, emptyRetries);
+  }
   // Custom model entries default to text input. That SDK serialization hint
   // must not silently remove pixels already supplied by the author or a tool.
   // The configured service remains responsible for accepting the image input.
@@ -141,6 +146,12 @@ export function guardedPiNonStreaming<TApi extends Api>(
   emptyRetries = 1,
 ): AssistantMessageEventStream {
   if (model.api !== "openai-completions") return guardedPiStream(model, context, options,emptyRetries);
+  assertModelPolicy(model);
+  const vllm = vllmModelSettings(model);
+  if (vllm) {
+    options = { ...options, maxTokens: Math.min(options?.maxTokens ?? model.maxTokens, vllm.maxOutputTokens) };
+    emptyRetries = Math.min(emptyRetries, vllm.maxRetries);
+  }
   const reservedOutputTokens = Number.isFinite(options?.maxTokens)
     ? options!.maxTokens!
     : Number.isFinite(model.maxTokens)
@@ -192,7 +203,8 @@ export function guardedPiNonStreaming<TApi extends Api>(
           effort: String(options?.reasoning ?? (model.reasoning ? "enabled" : "disabled")),
         });
         try {
-          const response = await fetchWithProxy(`${model.baseUrl.replace(/\/$/, "")}/chat/completions`, {
+          const url = `${model.baseUrl.replace(/\/$/, "")}/chat/completions`;
+          const init = {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
@@ -203,7 +215,9 @@ export function guardedPiNonStreaming<TApi extends Api>(
             },
             body: JSON.stringify(prepared),
             signal: deadline.signal,
-          }, proxyUrl);
+          };
+          const response = vllm ? await postVllm(url, init, vllm, attempt > vllm.maxRetries)
+            : await fetchWithProxy(url, init, proxyUrl);
           const raw = await response.text();
           if (!response.ok) throw new Error(`${response.status} ${readOpenAIError(raw)}`.trim());
           return JSON.parse(raw) as Record<string, any>;
@@ -212,7 +226,7 @@ export function guardedPiNonStreaming<TApi extends Api>(
         } finally {
           deadline.stop();
         }
-      }, { signal: options?.signal });
+      }, { signal: options?.signal, maxRetries: vllm?.maxRetries });
       populateAssistantMessage(output, json);
       emitCompletedMessage(eventStream, output);
     } catch (error) {

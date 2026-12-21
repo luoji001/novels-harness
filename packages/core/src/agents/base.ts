@@ -228,6 +228,8 @@ export async function prepareWorkerMessages(
     })) ?? [] });
     const window = context.client._piModel?.contextWindow;
     if (window) {
+      const requestedOutput = maxTokens ?? context.client.defaults.maxTokens;
+      const reservedOutput = context.client.service === "vllm" ? Math.min(requestedOutput, context.client.defaults.maxTokens) : requestedOutput;
       const sources = new ContextSourceRegistry();
       sources.register({ id: "task", load: async () => messages.map((message, index) => ({
         id: `message-${index}`, source: `${workerId}:${message.role}`, content: message.content,
@@ -242,7 +244,7 @@ export async function prepareWorkerMessages(
         recipe: { id: `${profile.contextRecipe?.id ?? profile.id}-${workerId}${professionalGuidance ? '' : '-task'}`, sourceIds: [...new Set(sourceIds)] },
         sources,
         request: { projectRoot: context.projectRoot ?? "", work, profile, actionId: workerId, intent: query, signal: context.signal },
-        budgetTokens: Math.max(1, window - (maxTokens ?? context.client.defaults.maxTokens) - 2048),
+        budgetTokens: Math.max(1, window - reservedOutput - 2048),
       });
       recordExecutionEvidence("context-compiled", { worker: workerId, trace: compiled.trace });
       const original = new Map(messages.map((message,index)=>[`message-${index}`,message]));

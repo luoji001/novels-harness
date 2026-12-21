@@ -327,7 +327,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
                   service: defaultService.trim() || undefined,
                   defaultModel: defaultModel.trim(),
                 });
-                await refetchDefaultModel();
+                await Promise.all([refetchDefaultModel(), refetchOverrides()]);
               }, t("settings.saved"))}
               disabled={saving === "default-model" || !defaultModel.trim()}
               className={`rounded-lg px-4 py-2 text-sm font-bold ${c.btnPrimary} disabled:opacity-40`}
@@ -381,7 +381,7 @@ export function ProjectSettings({ nav, theme, t }: { nav: Nav; theme: Theme; t: 
                 if (!agent || !model) continue;
                 overrides[agent] = r.rest && Object.keys(r.rest).length > 0 ? { ...r.rest, model } : model;
               }
-              await putApi("/project/model-overrides", { overrides });
+              await putApi("/project/model-overrides", { overrides, service: defaultModelData?.service });
               await refetchOverrides();
             }, t("settings.saved"))}
             disabled={saving === "overrides"}

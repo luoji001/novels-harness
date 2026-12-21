@@ -15,6 +15,7 @@ test-project/
 .worktrees/
 docs/*
 !docs/publisher.md
+!docs/vllm.md
 !docs/harness-result-first-redesign.md
 novel-to-comic-research.docx
 .pnpm-store/

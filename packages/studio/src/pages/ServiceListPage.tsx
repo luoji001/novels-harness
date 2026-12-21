@@ -42,7 +42,7 @@ function ServiceCard({ svc, onClick }: { svc: ServiceInfo; onClick: () => void }
           <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${svc.connected ? "bg-emerald-500" : "bg-muted-foreground/30"}`} />
         </div>
         <span className="text-xs text-muted-foreground/60">
-          {svc.connected ? tr("已连接", "Connected") : tr("未配置", "Not configured")}
+          {svc.connected ? (svc.service === "vllm" ? tr("已配置 · 可测试连接", "Configured · Test connection") : tr("已连接", "Connected")) : tr("未配置", "Not configured")}
         </span>
       </button>
       {quickLinks.length > 0 && (

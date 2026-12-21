@@ -29,6 +29,38 @@ describe("Studio API mini-flows", () => {
     await rm(root, { recursive: true, force: true });
   });
 
+  it("round-trips vLLM settings, isolates roles and refuses cloud tests in local-only mode", async () => {
+    const path = join(root, "inkos.json");
+    const cloud = { writer: "gemini-2.5-pro" };
+    const baseUrl = "http://127.0.0.1:32123/v1";
+    await writeFile(path, JSON.stringify({
+      name: "studio", version: "0.1.0", modelOverrides: cloud,
+      llm: { provider: "openai", service: "google", defaultModel: cloud.writer, model: cloud.writer,
+        services: [{ service: "google", stream: true, models: [cloud.writer] }] },
+    }));
+    const app = createStudioServer({} as never, root);
+    const put = (url: string, body: unknown) => app.request(`/api/v1/${url}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const local = { service: "vllm", baseUrl, models: ["local-8b"], stream: false, apiFormat: "chat",
+      vllm: { contextWindow: 8192, maxOutputTokens: 2048, maxRetries: 1, localOnly: true, fallbackModel: null } };
+    expect((await put("services/config", { services: [local] })).status).toBe(200);
+    expect((await put("services/config", { services: [{ ...local, baseUrl: "https://cloud.invalid/v1" }] })).status).toBe(400);
+    expect(JSON.parse(await readFile(path, "utf8")).llm.service).toBe("google");
+    expect((await put("project/default-model", { service: "vllm", defaultModel: "local-8b" })).status).toBe(200);
+    expect((await put("project/model-overrides", { overrides: { auditor: "review" } })).status).toBe(200);
+    expect((await put("services/config", { services: [{ ...local, vllm: { ...local.vllm, maxRetries: 0 } }] })).status).toBe(200);
+    const persisted = JSON.parse(await readFile(path, "utf8"));
+    expect(persisted.llm).toMatchObject({ baseUrl, model: "local-8b", service: "vllm", stream: false });
+    expect(persisted.llm.services[1].vllm).toMatchObject({ modelOverrides: { auditor: "review" }, maxRetries: 0 });
+    expect(persisted.modelOverrides).toEqual(cloud);
+    const blocked = await app.request("/api/v1/services/google/test", { method: "POST", body: JSON.stringify({ apiKey: "test" }) });
+    expect(blocked.status).toBe(400);
+    expect(await blocked.text()).toContain("localOnly");
+    expect((await put("project/default-model", { service: "google", defaultModel: cloud.writer })).status).toBe(200);
+    expect(await (await app.request("/api/v1/project/model-overrides")).json()).toEqual({ overrides: cloud });
+  });
+
   it("clears an explicit service temperature without changing another service or injecting a default", async () => {
     const config = JSON.parse(await readFile(join(root, "inkos.json"), "utf8"));
     config.llm = { ...config.llm, service: "kkaiapi", temperature: 0.8, services: [

@@ -17,6 +17,7 @@ import {
   type ServiceDetailModelInfo as ModelInfo,
   type ServiceDetailVerifiedProbe as VerifiedProbe,
   type LLMApiFormat,
+  type VllmForm,
 } from "./service-detail-state";
 
 interface Nav {
@@ -48,16 +49,18 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
 
   const svc = services.find((s) => s.service === serviceId);
   const isCustom = serviceId === "custom" || serviceId.startsWith("custom:");
+  const isVllm = serviceId === "vllm";
   const persistedCustomName = serviceId.startsWith("custom:") ? decodeURIComponent(serviceId.slice("custom:".length)) : "";
 
   // -- Local form state --
   const [apiKey, setApiKey] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [customName, setCustomName] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
+  const [baseUrl, setBaseUrl] = useState(isVllm ? "http://127.0.0.1:18081/v1" : "");
+  const [vllm, setVllm] = useState<VllmForm>({ contextWindow: 32768, maxOutputTokens: 8192, maxRetries: 2, localOnly: true });
   const [temperature, setTemperature] = useState("");
   const [apiFormat, setApiFormat] = useState<LLMApiFormat>("chat");
-  const [stream, setStream] = useState(true);
+  const [stream, setStream] = useState(!isVllm);
   const [detectedModel, setDetectedModel] = useState<string>("");
   const [detectedConfig, setDetectedConfig] = useState<DetectedConfig | null>(null);
   const [verifiedProbe, setVerifiedProbe] = useState<VerifiedProbe | null>(null);
@@ -76,6 +79,14 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
         const matched = matchServiceConfigEntryForDetail(data.services ?? [], serviceId);
         setTemperature(typeof matched?.temperature === "number" ? String(matched.temperature) : "");
         if (!matched) return;
+        if (isVllm) {
+          setBaseUrl(String(matched.baseUrl ?? "http://127.0.0.1:18081/v1"));
+          const saved = matched.vllm as VllmForm | undefined;
+          if (saved) setVllm({
+            contextWindow: saved.contextWindow ?? 32768, maxOutputTokens: saved.maxOutputTokens ?? 8192,
+            maxRetries: saved.maxRetries ?? 2, localOnly: saved.localOnly ?? true, fallbackModel: saved.fallbackModel,
+          });
+        }
         if (isCustom) {
           setCustomName(String(matched.name ?? persistedCustomName));
           setBaseUrl(String(matched.baseUrl ?? ""));
@@ -88,7 +99,7 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
       })
       .catch(() => {});
     return () => { cancelled = true; };
-  }, [isCustom, persistedCustomName, serviceId]);
+  }, [isCustom, isVllm, persistedCustomName, serviceId]);
 
   const resolvedCustomName = persistedCustomName || customName.trim() || "Custom";
   const effectiveServiceId = isCustom ? `custom:${resolvedCustomName}` : serviceId;
@@ -122,7 +133,7 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
     return () => { cancelled = true; };
   }, [
     apiFormat,
-    baseUrl,
+    isVllm ? "" : baseUrl,
     effectiveServiceId,
     isCustom,
     setStoreModels,
@@ -134,7 +145,7 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
 
   // -- Derived state --
   const isConnected = Boolean(svc?.connected);
-  const apiKeyOptional = Boolean(svc?.apiKeyOptional);
+  const apiKeyOptional = isVllm || Boolean(svc?.apiKeyOptional);
   const models = mergeServiceDetailModels(
     configuredModels,
     status.state === "connected" ? status.models : undefined,
@@ -150,7 +161,7 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
       setStatus({ state: "error", message: tr("请先输入 API Key", "Enter an API key first") });
       return;
     }
-    if (isCustom && !baseUrl.trim()) {
+    if ((isCustom || isVllm) && !baseUrl.trim()) {
       setStatus({ state: "error", message: tr("请先填写 Base URL", "Enter a base URL first") });
       return;
     }
@@ -164,7 +175,8 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
         apiFormat,
         stream,
         ...(preferredModel ? { preferredModel } : {}),
-        ...(isCustom ? { baseUrl: baseUrl.trim() } : {}),
+        ...(isCustom || isVllm ? { baseUrl: baseUrl.trim() } : {}),
+        ...(isVllm ? { vllm } : {}),
       });
       if (result.ok) {
         const models = result.models ?? [];
@@ -233,6 +245,7 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
         apiFormat,
         stream,
         temperature,
+        ...(isVllm ? { vllm } : {}),
         detectedModel,
         configuredModels,
         verifiedProbe,
@@ -252,6 +265,7 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
         ));
       } else {
         setStatus(result.status);
+        if (isVllm && result.status.state === "saved") setSaveFeedback(tr("已保存，未切换默认服务。请单独测试连接。", "Saved without switching services. Test separately."));
         if (result.status.state === "error") return;
       }
       await refreshServices();
@@ -293,13 +307,43 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
         <h1 className="font-serif text-2xl">{label}</h1>
         {isConnected && (
           <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500 font-medium">
-            {tr("已连接", "Connected")}
+            {isVllm ? tr("已配置", "Configured") : tr("已连接", "Connected")}
           </span>
         )}
       </div>
       <ServiceQuickLinks serviceId={serviceId} />
 
       <div className="space-y-5">
+        {isVllm && (
+          <div className="space-y-3" onChange={() => { setSaveFeedback(null); setStatus({ state: "idle" }); }}>
+            <Field label="Base URL · Chat Completions">
+              <input value={baseUrl} onChange={e => setBaseUrl(e.target.value)}
+                className="w-full rounded-lg border border-border/60 bg-background px-3 py-2 text-sm font-mono" />
+            </Field>
+            <div className="grid gap-3 sm:grid-cols-3">
+              {(["contextWindow", "maxOutputTokens", "maxRetries"] as const).map(key => (
+                <Field key={key} label={{
+                  contextWindow: tr("上下文 tokens", "Context tokens"),
+                  maxOutputTokens: tr("最大输出 tokens", "Output tokens"),
+                  maxRetries: tr("瞬时错误重试", "Transient retries"),
+                }[key]}>
+                  <input type="number" min={key === "maxRetries" ? 0 : 1} max={key === "maxRetries" ? 5 : undefined}
+                    value={vllm[key]} onChange={e => setVllm({ ...vllm, [key]: Number(e.target.value) })}
+                    className="w-full rounded-lg border border-border/60 bg-background px-3 py-2 text-sm" />
+                </Field>
+              ))}
+            </div>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={vllm.localOnly} onChange={e => setVllm({ ...vllm, localOnly: e.target.checked, fallbackModel: undefined })} />
+              {tr("纯本地：仅回环地址，禁止备用模型", "Local only: loopback, no fallback")}
+            </label>
+            {!vllm.localOnly && <Field label={tr("同端点备用模型 ID（留空关闭）", "Fallback ID on this endpoint (optional)")}>
+              <input value={vllm.fallbackModel ?? ""} onChange={e => setVllm({ ...vllm, fallbackModel: e.target.value || undefined })}
+                className="w-full rounded-lg border border-border/60 bg-background px-3 py-2 text-sm font-mono" />
+            </Field>}
+            <p className="text-xs text-muted-foreground">{tr("保存仅更新服务参数。请在项目设置中切换默认服务和角色模型。", "Save updates the service only. Switch defaults and role models in project settings.")}</p>
+          </div>
+        )}
         {/* Custom fields */}
         {isCustom && (
         <div className="grid grid-cols-2 gap-4">
@@ -334,7 +378,7 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
           <button onClick={handleTest} disabled={isBusy}
             className="flex items-center gap-1.5 px-3.5 py-2 text-xs rounded-lg border border-border/60 hover:bg-secondary/50 transition-colors disabled:opacity-50">
             {status.state === "testing" && <Loader2 size={12} className="animate-spin" />}
-            {tr("测试连接", "Test connection")}
+            {isVllm ? tr("测试对话与工具", "Test chat & tools") : tr("测试连接", "Test connection")}
           </button>
           <button onClick={handleSave} disabled={isBusy}
             className="flex items-center gap-1.5 px-3.5 py-2 text-xs rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-50">
@@ -353,7 +397,7 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
             <span className="text-xs text-emerald-500">
               {saveFeedback ?? (
                 <>
-                  {tr(`连接成功，${models.length} 个模型`, `Connected, ${models.length} models`)}
+                  {isVllm ? tr("模型、对话与工具调用通过", "Catalog, chat and tools passed") : tr(`连接成功，${models.length} 个模型`, `Connected, ${models.length} models`)}
                   {detectedModel
                     ? tr(
                         `，已自动匹配 ${detectedModel}${detectedConfig ? ` / ${detectedConfig.apiFormat === "anthropic" ? "Anthropic Messages" : detectedConfig.apiFormat === "responses" ? "Responses" : "Chat / Completions"} / ${detectedConfig.stream ? "流式" : "非流式"}` : ""}`,
@@ -376,6 +420,7 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
           <Field label={tr("协议类型", "Protocol")}>
             <select
               value={apiFormat}
+              disabled={isVllm}
               onChange={(e) => setApiFormat(e.target.value as LLMApiFormat)}
               className="w-full rounded-lg border border-border/60 bg-background px-3 py-2 text-sm"
             >
@@ -390,6 +435,7 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
               <input
                 type="checkbox"
                 checked={stream}
+                disabled={isVllm}
                 onChange={(e) => setStream(e.target.checked)}
               />
               <span>{stream ? tr("开启", "On") : tr("关闭", "Off")}</span>
@@ -413,7 +459,7 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
                   handleAddModel();
                 }
               }}
-              placeholder={tr("输入模型 ID，例如 gemini-3.1-pro", "Enter a model ID, e.g. gemini-3.1-pro")}
+              placeholder={isVllm ? "local-8b" : tr("输入模型 ID，例如 gemini-3.1-pro", "Enter a model ID, e.g. gemini-3.1-pro")}
               className="min-w-0 flex-1 rounded-lg border border-border/60 bg-background px-3 py-2 text-sm font-mono"
             />
             <button

@@ -2,7 +2,7 @@ import { Command } from "commander";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findProjectRoot, log, logError, GLOBAL_ENV_PATH } from "../utils.js";
-import { fetchWithProxy } from "@actalk/inkos-core";
+import { fetchWithProxy, LLMConfigurationError, probeVllm, vllmSettings } from "@actalk/inkos-core";
 import {
   ensureNodeRuntimePinFiles,
   evaluateNodeRuntimeSupport,
@@ -224,7 +224,8 @@ export const doctorCommand = new Command("doctor")
       try {
         const config = await loadConfig();
         llmConfig = config.llm;
-      } catch {
+      } catch (error) {
+        if (!(error instanceof LLMConfigurationError) || error.code !== "PROJECT_NOT_FOUND") throw error;
         // No project config — try building from global env
         const { config: loadDotenv } = await import("dotenv");
         loadDotenv({ path: GLOBAL_ENV_PATH });
@@ -254,6 +255,11 @@ export const doctorCommand = new Command("doctor")
           ok: false,
           detail: "Run `inkos setup`, `inkos config set-global`, or add LLM settings to the project .env file.",
         });
+      } else if (llmConfig.service === "vllm") {
+        const check = await probeVllm({
+          baseUrl: llmConfig.baseUrl, apiKey: llmConfig.apiKey, model: llmConfig.model, settings: vllmSettings(llmConfig),
+        });
+        checks.push({ name: "vLLM Connectivity", ok: check.ok, detail: check.error ?? `${llmConfig.model}: models, chat, tool_calls OK` });
       } else {
         checks.push({
           name: "LLM Config",

@@ -1,4 +1,6 @@
 import { fetchWithProxy } from "../../utils/proxy-fetch.js";
+import { VllmSettingsSchema, type VllmSettings } from "../../models/project.js";
+import { fetchVllm } from "../vllm.js";
 
 /**
  * 通用 OpenAI 兼容 /models 探针。
@@ -15,21 +17,28 @@ export async function probeModelsFromUpstream(
   baseUrl: string,
   apiKey: string,
   timeoutMs = 10_000,
+  vllm?: VllmSettings | true,
 ): Promise<ReadonlyArray<ProbedModel>> {
   if (!baseUrl) return [];
   try {
     const modelsUrl = baseUrl.replace(/\/$/, "") + "/models";
-    const res = await fetchWithProxy(modelsUrl, {
+    const init: RequestInit = {
       headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
       signal: AbortSignal.timeout(timeoutMs),
-    });
+    };
+    const res = vllm
+      ? await fetchVllm(modelsUrl, init, vllm === true ? VllmSettingsSchema.parse({}) : vllm)
+      : await fetchWithProxy(modelsUrl, init);
     if (!res.ok) return [];
-    const json = (await res.json()) as { data?: Array<{ id: unknown }> };
-    if (!Array.isArray(json.data)) return [];
-    return json.data
-      .filter((m): m is { id: string } => typeof m.id === "string" && m.id.length > 0)
-      .map((m) => ({ id: m.id, name: m.id, contextWindow: 0 }));
+    return parseModelList(await res.json());
   } catch {
     return [];
   }
+}
+
+export function parseModelList(json: unknown): ProbedModel[] {
+  if (!json || typeof json !== "object" || !("data" in json) || !Array.isArray(json.data)) return [];
+  return json.data
+    .filter(m => typeof m?.id === "string" && m.id.length > 0)
+    .map(m => ({ id: m.id, name: m.id, contextWindow: Number.isSafeInteger(m.max_model_len) && m.max_model_len > 0 ? m.max_model_len : 0 }));
 }

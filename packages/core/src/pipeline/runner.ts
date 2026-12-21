@@ -384,24 +384,31 @@ export class PipelineRunner {
 
 
   private resolveOverride(agentName: string): { model: string; client: LLMClient } {
-    const override = this.config.modelOverrides?.[agentName];
+    const overrides = this.config.modelOverrides;
+    const override = overrides?.[agentName]
+      ?? (agentName === "stateValidator" ? overrides?.["state-validator"]
+        : agentName === "state-validator" ? overrides?.stateValidator : undefined);
     if (!override) {
       return { model: this.config.model, client: this.config.client };
     }
     if (typeof override === "string") {
       return { model: override, client: withLLMModel(this.config.client, override) };
     }
+    if (this.config.client.service === "vllm" && (override.baseUrl || override.provider || override.apiKeyEnv)) {
+      throw new Error("vLLM role overrides can change only the model on the selected endpoint");
+    }
     // Full override — needs its own client if baseUrl differs
     if (!override.baseUrl) {
       return { model: override.model, client: withLLMModel(this.config.client, override.model) };
     }
     const base = this.config.defaultLLMConfig;
-    const provider = override.provider ?? base?.provider ?? "custom";
+    const sameEndpoint = base?.baseUrl === override.baseUrl;
+    const provider = override.provider ?? (sameEndpoint ? base?.provider : undefined) ?? "custom";
     const apiKeySource = override.apiKeyEnv
       ? `env:${override.apiKeyEnv}`
-      : `base:${base?.apiKey ?? ""}`;
+      : sameEndpoint ? "base" : "none";
     const stream = override.stream ?? base?.stream ?? true;
-    const apiFormat = base?.apiFormat ?? "chat";
+    const apiFormat = sameEndpoint ? base?.apiFormat ?? "chat" : provider === "anthropic" ? "anthropic" : "chat";
     const cacheKey = [
       override.model,
       provider,
@@ -414,10 +421,11 @@ export class PipelineRunner {
     if (!client) {
       const apiKey = override.apiKeyEnv
         ? process.env[override.apiKeyEnv] ?? ""
-        : base?.apiKey ?? "";
+        : sameEndpoint ? base?.apiKey ?? "" : "";
       client = createLLMClient({
         provider,
-        service: base?.service ?? "custom",
+        service: sameEndpoint ? base?.service ?? "custom" : "custom",
+        headers: sameEndpoint ? base?.headers : {},
         configSource: base?.configSource ?? "env",
         baseUrl: override.baseUrl,
         apiKey,

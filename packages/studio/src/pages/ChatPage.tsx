@@ -95,6 +95,7 @@ export interface ChatPageProps {
 }
 
 interface ServiceConfigPayload {
+  readonly localOnly?: boolean;
   readonly service?: string | null;
   readonly defaultModel?: string | null;
 }
@@ -433,6 +434,7 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedS
       .then((payload) => {
         if (cancelled) return;
         setConfiguredModelSelection({
+          localOnly: payload.localOnly,
           service: payload.service ?? null,
           model: payload.defaultModel ?? null,
         });
@@ -478,9 +480,10 @@ export function ChatPage({ activeBookId, activeWorkId, workProfileId, requestedS
   // seeds sessions that have not selected a model yet.
   useEffect(() => {
     if (!serviceConfigLoaded) return;
-    if (activeSession?.modelOverride) {
+    if (activeSession?.modelOverride && (!configuredModelSelection?.localOnly || activeSession.serviceOverride === "vllm")) {
       const matchingGroups = groupedModels.filter((group) => group.models.some((model) => model.id === activeSession.modelOverride));
-      const sessionGroup = matchingGroups.find(group => group.service === (activeSession.serviceOverride ?? selectedService)) ?? matchingGroups[0];
+      const sessionGroup = matchingGroups.find(group => group.service === (activeSession.serviceOverride ?? selectedService))
+        ?? matchingGroups.find(group => group.service !== "vllm" && activeSession.serviceOverride !== "vllm");
       if (sessionGroup
         && (selectedModel !== activeSession.modelOverride || selectedService !== sessionGroup.service)) {
         setSelectedModel(activeSession.modelOverride, sessionGroup.service);

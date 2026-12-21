@@ -77,6 +77,7 @@ import {existingSalesSource} from "../harness/package-field-edits.js";
 import { recordExecutionEvidence, withExecutionEvidence } from "../harness/execution-evidence.js";
 import { opaqueConversationId, runWithAgentTrajectory } from "../llm/agent-trajectory.js";
 import { guardedPiNonStreaming, guardedPiStream } from "./pi-stream.js";
+import { vllmModelSettings, withModelPolicy } from "../llm/vllm.js";
 import { splitTextByEstimatedTokens } from "../llm/semantic-input.js";
 import { estimateTextTokens } from "../llm/provider.js";
 import { recoverInterruptedActionResults } from "./interrupted-request.js";
@@ -326,6 +327,7 @@ function agentModelIdentity(model: Model<Api>): string {
     model.provider,
     model.baseUrl ?? "",
     model.id,
+    JSON.stringify(vllmModelSettings(model)),
   ].join("::");
 }
 
@@ -813,7 +815,7 @@ export async function runAgentSession(
   config: AgentSessionConfig,
   userMessage: string,
 ): Promise<AgentSessionResult> {
-  return runInAgentSessionQueue(config.projectRoot, config.sessionId, async () => {
+  return withModelPolicy(config.model, () => runInAgentSessionQueue(config.projectRoot, config.sessionId, async () => {
     const attachmentBlock = buildAttachmentUserBlock(config.attachments, config.language);
     const transcriptInput = attachmentBlock ? `${userMessage}${attachmentBlock}` : userMessage;
     let savedDelivery=config.deliveryState;
@@ -887,7 +889,7 @@ export async function runAgentSession(
       result = await runAgentSessionUnlocked(currentConfig, userMessage,delivery,artifacts);
     }
     return result;
-  });
+  }));
 }
 
 interface AgentWorkTransition {
@@ -1286,6 +1288,7 @@ async function runAgentSessionUnlocked(
           : guardedPiStream(streamModel, context, streamOptions);
       },
       getApiKey: (provider: string) => {
+        if (provider === "vllm") return config.apiKey ?? "";
         if (config.apiKey) return config.apiKey;
         return getEnvApiKey(provider);
       },
@@ -1436,6 +1439,7 @@ async function runAgentSessionUnlocked(
     await config.onDeliveryStateChange?.(state);
   };
   const requestClient = {
+    ...(model.provider === "vllm" ? { service: "vllm" } : {}),
     provider: model.api === 'anthropic-messages' ? 'anthropic' as const : 'openai' as const,
     apiFormat: model.api === 'anthropic-messages' ? 'anthropic' as const : model.api === 'openai-responses' ? 'responses' as const : 'chat' as const,
     stream: config.stream ?? true, proxyUrl: config.proxyUrl, _piModel: model, _apiKey: config.apiKey ?? getEnvApiKey(model.provider),

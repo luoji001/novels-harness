@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +35,34 @@ describe("CLI mini-flows", () => {
       nodeVersion: "22",
     });
   });
+
+  it("switches vLLM on and off without overwriting the cloud roles or using an API", async () => {
+    const path = join(projectDir, "inkos.json");
+    const cloud = { writer: "gemini-2.5-pro", auditor: "gemini-2.5-flash" };
+    await writeFile(path, JSON.stringify({
+      name: "novels", version: "0.1.0", modelOverrides: cloud,
+      llm: { service: "google", model: cloud.writer, defaultModel: cloud.writer, provider: "openai",
+        configSource: "studio", baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        services: [
+          { service: "google", models: Object.values(cloud) },
+          { service: "vllm", models: ["local-8b", "review"], baseUrl: "http://127.0.0.1:18081/v1" },
+        ],
+      },
+    }));
+    run(["--service", "vllm", "config", "set-model", "auditor", "review"]);
+    const staged = JSON.parse(await readFile(path, "utf8"));
+    expect(staged.llm.service).toBe("google");
+    expect(staged.modelOverrides).toEqual(cloud);
+    run(["config", "use-service", "vllm"]);
+    expect(JSON.parse(run(["config", "show-models", "--json"]))).toEqual({
+      defaultModel: "local-8b", overrides: { auditor: "review" },
+    });
+    run(["config", "use-service", "google"]);
+    expect(JSON.parse(run(["config", "show-models", "--json"]))).toEqual({
+      defaultModel: cloud.writer, overrides: cloud,
+    });
+    expect(JSON.parse(await readFile(path, "utf8")).llm.services[1]).toEqual(staged.llm.services[1]);
+  }, 15000);
 
   it("lists and inspects canonical Works through one surface", async () => {
     run(["init"]);

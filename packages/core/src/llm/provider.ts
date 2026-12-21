@@ -18,6 +18,7 @@ import { getEndpoint } from "./providers/index.js";
 import { lookupModel } from "./providers/lookup.js";
 import { applyModelRequestCapabilities, resolveChatCompat } from "./model-request-capabilities.js";
 import { fetchWithProxy } from "../utils/proxy-fetch.js";
+import { assertModelPolicy, postVllm, vllmBaseUrl, vllmModelSettings, vllmSettings } from "./vllm.js";
 import { isApiKeyOptionalForEndpoint } from "../utils/llm-endpoint-auth.js";
 import { createLeadingThinkTagStripper, stripLeadingThinkBlock } from "./think-tag-stripper.js";
 import {
@@ -340,7 +341,10 @@ export interface LLMClient {
 
 // === Factory ===
 
-function modelProperties(service: string, model: string) {
+function modelProperties(service: string, model: string, vllm?: ReturnType<typeof vllmSettings>) {
+  if (vllm) return {
+    id: model, name: model, contextWindow: vllm.contextWindow, maxTokens: vllm.maxOutputTokens, vllm,
+  };
   const card = lookupModel(service, model);
   return {id: card?.deploymentName ?? model, name: model, contextWindow: card?.contextWindowTokens ?? 128_000,
     maxTokens: card?.maxOutput ?? UNKNOWN_MODEL_FALLBACK_MAX_TOKENS};
@@ -351,21 +355,22 @@ export function withLLMModel(client: LLMClient, model: string): LLMClient {
   const base = client._piModel;
   // Embedders can provide a transport without a registered Pi model.
   if (!base || base.name === model || base.id === model) return client;
-  const properties = modelProperties(client.service ?? "custom", model);
+  const properties = modelProperties(client.service ?? "custom", model, vllmModelSettings(base));
   return {...client, _piModel: {...base, ...properties}, defaults: {...client.defaults, maxTokens: properties.maxTokens}};
 }
 
 export function createLLMClient(config: LLMConfig): LLMClient {
-  const properties = modelProperties(config.service ?? "custom", config.model);
+  const vllm = config.service === "vllm" ? vllmSettings(config) : undefined;
+  const properties = modelProperties(config.service ?? "custom", config.model, vllm);
   const defaults = {
     temperature: config.temperature,
     maxTokens: properties.maxTokens,
-    thinkingBudget: config.thinkingBudget ?? 0,
-    extra: config.extra ?? {},
+    thinkingBudget: vllm ? 0 : config.thinkingBudget ?? 0,
+    extra: vllm ? {} : config.extra ?? {},
   };
 
-  const apiFormat = config.apiFormat ?? "chat";
-  const stream = config.stream ?? true;
+  const apiFormat = vllm ? "chat" : config.apiFormat ?? "chat";
+  const stream = vllm ? false : config.stream ?? true;
 
   // --- Build pi-ai Model object ---
   const serviceName = config.service ?? "custom";
@@ -373,13 +378,14 @@ export function createLLMClient(config: LLMConfig): LLMClient {
   const inkosProvider = getEndpoint(serviceName);
 
   const piApi = resolvePiApi(serviceName, config.apiFormat, (inkosProvider?.api ?? preset?.api) as PiApi) as PiApi;
-  const baseUrl = config.baseUrl || inkosProvider?.baseUrl || preset?.baseUrl || "";
-  const extraHeaders = sanitizeHttpHeaders(config.headers ?? parseEnvHeaders());
+  const baseUrl = vllm ? vllmBaseUrl(config.baseUrl || undefined, vllm.localOnly)
+    : config.baseUrl || inkosProvider?.baseUrl || preset?.baseUrl || "";
+  const extraHeaders = vllm ? undefined : sanitizeHttpHeaders(config.headers ?? parseEnvHeaders());
   const compat = piApi === "openai-completions"
     ? resolveChatCompat(inkosProvider?.compat)
     : undefined;
 
-  const provider = config.provider === "anthropic" || piApi === "anthropic-messages" ? "anthropic" : "openai";
+  const provider = !vllm && (config.provider === "anthropic" || piApi === "anthropic-messages") ? "anthropic" : "openai";
   // pi-ai provider 字段：大多数情况 pi-ai 会按 baseUrl 自动嗅探（openrouter.ai / api.z.ai /
   // api.x.ai / deepseek.com / anthropic.com 等）。这里只列 pi-ai 嗅探不到、需要显式指定的少数情况。
   let piProvider: string;
@@ -388,6 +394,7 @@ export function createLLMClient(config: LLMConfig): LLMClient {
   else if (inkosProvider?.id === "openrouter") piProvider = "openrouter";
   else if (inkosProvider?.id === "githubCopilot") piProvider = "githubCopilot";
   else if (inkosProvider?.id === "ollama") piProvider = "ollama";
+  else if (vllm) piProvider = "vllm";
   else if (inkosProvider?.api === "anthropic-messages") piProvider = "anthropic";
   else piProvider = provider;
 
@@ -400,7 +407,7 @@ export function createLLMClient(config: LLMConfig): LLMClient {
     // 不是"模型能力"标签。只有用户显式配了 thinkingBudget > 0 才启用 reasoning mode。
     // 千万不要从 lobe abilities.reasoning 自动推导，否则 Moonshot 这类不支持 developer role 的服务
     // 会把 content 吃掉，只返回 reasoning_content（见 R4 bug 1 诊断）。
-    reasoning: (config.thinkingBudget ?? 0) > 0,
+    reasoning: defaults.thinkingBudget > 0,
     input: ["text"] as ("text" | "image")[],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     ...(extraHeaders ? { headers: extraHeaders } : {}),
@@ -413,7 +420,7 @@ export function createLLMClient(config: LLMConfig): LLMClient {
     configSource: config.configSource,
     apiFormat,
     stream,
-    proxyUrl: config.proxyUrl,
+    proxyUrl: vllm ? undefined : config.proxyUrl,
     _piModel: piModel,
     _apiKey: config.apiKey,
     defaults,
@@ -840,11 +847,12 @@ function isRetryableLLMError(error: unknown): boolean {
 
 export async function withTransientLLMRetry<T>(
   run: (attempt: number) => Promise<T>,
-  options?: { readonly enabled?: boolean; readonly signal?: AbortSignal; readonly canReplay?: (error:unknown)=>boolean },
+  options?: { readonly maxRetries?: number; readonly enabled?: boolean; readonly signal?: AbortSignal; readonly canReplay?: (error:unknown)=>boolean },
 ): Promise<T> {
   const enabled = options?.enabled ?? true;
   let lastError: unknown;
-  for (let attempt = 0; attempt <= TRANSIENT_LLM_RETRIES; attempt++) {
+  const maxRetries = options?.maxRetries ?? TRANSIENT_LLM_RETRIES;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
     options?.signal?.throwIfAborted();
     try {
       return await run(attempt + 1);
@@ -852,7 +860,7 @@ export async function withTransientLLMRetry<T>(
       lastError = error;
       if (
         !enabled
-        || attempt >= TRANSIENT_LLM_RETRIES
+        || attempt >= maxRetries
         || !isRetryableLLMError(error)
         || options?.canReplay?.(error) === false
       ) {
@@ -886,6 +894,7 @@ async function abortableDelay(delayMs: number, signal?: AbortSignal): Promise<vo
 }
 
 function shouldUseNativeCustomTransport(client: LLMClient): boolean {
+  if (client._piModel?.provider === "vllm") return true;
   if (client.service === "minimax" && client.provider === "openai") {
     return true;
   }
@@ -1243,6 +1252,7 @@ async function chatCompletionViaCustomOpenAICompatible(
   traceHeaders: Record<string, string> = {},
   onStreamActivity?: () => void,
   allowSystemRoleFallback = true,
+  finalAttempt = false,
 ): Promise<LLMResponse> {
   if (client.provider === "anthropic") {
     return chatCompletionViaCustomAnthropicCompatible(
@@ -1380,16 +1390,19 @@ async function chatCompletionViaCustomOpenAICompatible(
     payload.stream_options = { include_usage: true };
   }
 
-  const response = await fetchWithProxy(`${baseUrl.replace(/\/$/, "")}/chat/completions`, {
+  const url = `${baseUrl.replace(/\/$/, "")}/chat/completions`;
+  const init = {
     method: "POST",
     headers,
     body: evidence.serializedRequest(applyModelRequestCapabilities(payload, client._piModel!), 'http_body'),
     signal,
-  }, client.proxyUrl);
+  };
+  const vllm = vllmModelSettings(client._piModel);
+  const response = vllm ? await postVllm(url, init, vllm, finalAttempt) : await fetchWithProxy(url, init, client.proxyUrl);
   evidence.receivedHttpResponse(response.status);
   if (!response.ok) {
     const detail = await readErrorResponse(response);
-    if (allowSystemRoleFallback && hasSystemMessages(messages) && isSystemRoleUnsupportedErrorText(detail)) {
+    if (!vllm && allowSystemRoleFallback && hasSystemMessages(messages) && isSystemRoleUnsupportedErrorText(detail)) {
       evidence.systemRoleRetry(response.status);
       return chatCompletionViaCustomOpenAICompatible(
         client,
@@ -1544,13 +1557,16 @@ export async function chatCompletion(
   },
 ): Promise<LLMResponse> {
   client = withLLMModel(client, model);
+  assertModelPolicy(client._piModel);
+  const vllm = vllmModelSettings(client._piModel);
   const resolved = {
     temperature: clampTemperatureForModel(
       client.service,
       model,
       options?.temperature ?? client.defaults.temperature,
     ),
-    maxTokens: options?.maxTokens ?? client.defaults.maxTokens,
+    maxTokens: vllm ? Math.min(options?.maxTokens ?? vllm.maxOutputTokens, vllm.maxOutputTokens)
+      : options?.maxTokens ?? client.defaults.maxTokens,
     extra: client.defaults.extra,
   };
   const onStreamProgress = options?.onStreamProgress;
@@ -1589,6 +1605,7 @@ export async function chatCompletion(
           estimatedInputTokens: estimateLLMMessagesTokens(messages),
           reservedOutputTokens: resolved.maxTokens,
         });
+        const bufferedDeadline = vllm ? createRequestDeadline(signal) : undefined;
         const deadline = client.stream
           ? createStreamActivityDeadline(
               signal,
@@ -1604,21 +1621,25 @@ export async function chatCompletion(
           : undefined;
         const attemptEvidence = evidence.start();
         try {
-          const transmit = shouldUseNativeCustomTransport(client) ? chatCompletionViaCustomOpenAICompatible : chatCompletionViaPiAi;
-          const result = await transmit(client, model, messages, resolved, attemptEvidence, onStreamProgress,
-            onTextDelta, deadline?.signal ?? signal, traceHeaders, deadline?.activity);
+          const args = [client, model, messages, resolved, attemptEvidence, onStreamProgress,
+            onTextDelta, bufferedDeadline?.signal ?? deadline?.signal ?? signal, traceHeaders, deadline?.activity] as const;
+          const result = shouldUseNativeCustomTransport(client)
+            ? await chatCompletionViaCustomOpenAICompatible(...args, true,
+              !!vllm && options?.retry !== false && attempt > vllm.maxRetries)
+            : await chatCompletionViaPiAi(...args);
           attemptEvidence.finish('done');
           return result;
         } catch (error) {
-          const failure = deadline?.timeoutError() ?? error;
+          const failure = bufferedDeadline?.timeoutError() ?? deadline?.timeoutError() ?? error;
           attemptEvidence.finish('error',failureFacts(failure));
           throw failure;
         } finally {
           deadline?.stop();
+          bufferedDeadline?.stop();
         }
       },
       {
-        enabled:options?.retry, signal,
+        enabled:options?.retry, signal, maxRetries: vllm?.maxRetries,
         // A connected listener can still be waiting for its first text.
         // Partial documents remain the caller's responsibility to continue.
         canReplay:consumer ? error => !publishedText && !(error instanceof PartialResponseError)

@@ -402,6 +402,9 @@ export {
 } from "./llm/cover-providers.js";
 export { getAllEndpoints, getEndpoint, type InkosEndpoint, type InkosModel, type EndpointGroup } from "./llm/providers/index.js";
 export { probeModelsFromUpstream, type ProbedModel } from "./llm/providers/probe.js";
+export { VllmSettingsSchema, LLMServiceEntrySchema, type VllmSettings, type LLMServiceEntry } from "./models/project.js";
+export { isLocalOnly, vllmBaseUrl, vllmSettings, withModelPolicy } from "./llm/vllm.js";
+export { probeVllm, type VllmProbeResult } from "./llm/vllm-probe.js";
 
 // Agents
 export * from "./agents/short-drama.js";

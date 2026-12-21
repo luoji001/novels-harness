@@ -16,6 +16,13 @@ import {
   commitAtomicFileSet,
   PipelineRunner,
   createLLMClient,
+  isLocalOnly,
+  probeVllm,
+  vllmBaseUrl,
+  vllmSettings,
+  withModelPolicy,
+  VllmSettingsSchema,
+  type VllmSettings,
   createLogger,
   computeAnalytics,
   loadProjectConfig,
@@ -1596,6 +1603,7 @@ const modelListCache = new Map<string, { models: Array<{ id: string; name: strin
 
 interface ServiceConfigEntry {
   service: string;
+  vllm?: VllmSettings;
   name?: string;
   baseUrl?: string;
   models?: string[];
@@ -1628,6 +1636,8 @@ interface EnvConfigStatus {
 
 interface ServiceProbeResult {
   ok: boolean;
+  chat?: boolean;
+  tools?: boolean;
   models: Array<{ id: string; name: string }>;
   selectedModel?: string;
   apiFormat?: LLMApiFormat;
@@ -1767,6 +1777,8 @@ function normalizeServiceEntry(serviceId: string, value: Record<string, unknown>
 
   return {
     service: serviceId,
+    ...(serviceId === "vllm" && value.vllm !== undefined ? { vllm: value.vllm as VllmSettings } : {}),
+    ...(serviceId === "vllm" && typeof value.baseUrl === "string" ? { baseUrl: value.baseUrl } : {}),
     ...(Array.isArray(value.models) ? { models: normalizeServiceModelIds(value.models) } : {}),
     ...(typeof value.temperature === "number" ? { temperature: value.temperature } : {}),
     ...(isLLMApiFormat(value.apiFormat) ? { apiFormat: value.apiFormat } : {}),
@@ -1778,12 +1790,18 @@ function normalizeConfigSource(value: unknown): LLMConfigSource {
   return value === "studio" ? "studio" : "env";
 }
 
+function localOnlyProject(llm: Record<string, unknown>): boolean {
+  const services = normalizeServiceConfig(llm.services);
+  return isLocalOnly({ service: String(llm.service ?? services[0]?.service), services });
+}
+
 function normalizeServiceConfig(raw: unknown): ServiceConfigEntry[] {
   if (Array.isArray(raw)) {
     return raw
       .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === "object")
       .map((entry) => ({
         service: typeof entry.service === "string" && entry.service.length > 0 ? entry.service : "custom",
+        ...(entry.service === "vllm" && entry.vllm !== undefined ? { vllm: entry.vllm as VllmSettings } : {}),
         ...(typeof entry.name === "string" && entry.name.length > 0 ? { name: entry.name } : {}),
         ...(typeof entry.baseUrl === "string" && entry.baseUrl.length > 0 ? { baseUrl: entry.baseUrl } : {}),
         ...(Array.isArray(entry.models) ? { models: normalizeServiceModelIds(entry.models) } : {}),
@@ -1810,6 +1828,10 @@ function mergeServiceConfig(existing: ServiceConfigEntry[], updates: ServiceConf
     merged.set(key, {
       ...previous,
       ...update,
+      ...(update.vllm ? { vllm: {
+        ...previous?.vllm, ...update.vllm,
+        ...(update.vllm.fallbackModel === null ? { fallbackModel: undefined } : {}),
+      } } : {}),
       ...(update.models === undefined && previous?.models ? { models: previous.models } : {}),
     });
   }
@@ -1876,6 +1898,10 @@ function syncTopLevelLlmMirror(llm: Record<string, unknown>): void {
   if (selectedEntry.temperature !== undefined) llm.temperature = selectedEntry.temperature;
   if (selectedEntry.apiFormat !== undefined) llm.apiFormat = selectedEntry.apiFormat;
   if (selectedEntry.stream !== undefined) llm.stream = selectedEntry.stream;
+  if (selectedService === "vllm") {
+    llm.apiFormat = "chat";
+    llm.stream = false;
+  }
 }
 
 async function loadRawConfig(root: string): Promise<Record<string, unknown>> {
@@ -1972,6 +1998,10 @@ async function readEffectiveEnvConfigValues(root: string): Promise<{ source: "pr
 async function resolveConfiguredServiceBaseUrl(root: string, serviceId: string, inlineBaseUrl?: string): Promise<string | undefined> {
   if (inlineBaseUrl?.trim()) return inlineBaseUrl.trim();
 
+  if (serviceId === "vllm") {
+    const entry = await resolveConfiguredServiceEntry(root, serviceId);
+    return entry?.baseUrl ?? resolveServicePreset(serviceId)?.baseUrl;
+  }
   if (!isCustomServiceId(serviceId)) {
     return resolveServicePreset(serviceId)?.baseUrl;
   }
@@ -2307,12 +2337,27 @@ async function probeServiceCapabilities(args: {
   preferredApiFormat?: LLMApiFormat;
   preferredStream?: boolean;
   preferredModel?: string;
+  vllm?: VllmSettings;
   proxyUrl?: string;
   language?: StudioLanguage;
 }): Promise<ServiceProbeResult> {
   const lang = args.language ?? "zh";
   const rawConfig = await loadRawConfig(args.root).catch(() => ({} as Record<string, unknown>));
   const llm = (rawConfig.llm as Record<string, unknown> | undefined) ?? {};
+  const services = normalizeServiceConfig(llm.services);
+  const locked = localOnlyProject(llm);
+  if (locked && args.service !== "vllm") return { ok: false, models: [], error: "vLLM localOnly: 请先显式切换项目服务" };
+  if (args.service === "vllm") {
+    const settings = VllmSettingsSchema.safeParse(args.vllm ?? vllmSettings({ services }));
+    if (!settings.success) return { ok: false, models: [], error: settings.error.issues[0]?.message };
+    if (locked && !settings.data.localOnly) {
+      return { ok: false, models: [], error: "vLLM localOnly: 请先切换项目服务再测试远程地址" };
+    }
+    const result = await probeVllm({
+      baseUrl: args.baseUrl, apiKey: args.apiKey, model: args.preferredModel, settings: settings.data,
+    });
+    return { ...result, apiFormat: "chat", stream: false, baseUrl: args.baseUrl, modelsSource: "api" };
+  }
   const envConfig = await readEnvConfigStatus(args.root);
   const envModel = envConfig.effectiveSource === "project"
     ? envConfig.project.model
@@ -3458,7 +3503,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const services = endpoints.map((ep) => {
       const apiKeyOptional = isApiKeyOptionalForEndpoint({
         provider: resolveServiceProviderFamily(ep.id) ?? "openai",
-        baseUrl: resolveServicePreset(ep.id)?.baseUrl ?? ep.baseUrl,
+        baseUrl: configuredServices.find(s => s.service === ep.id)?.baseUrl ?? resolveServicePreset(ep.id)?.baseUrl ?? ep.baseUrl,
       });
       return {
         service: ep.id,
@@ -3499,6 +3544,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     return c.json({
       services,
       service: typeof llm.service === "string" ? llm.service : null,
+      localOnly: localOnlyProject(llm),
       defaultModel: llm.defaultModel ?? null,
       configSource: "studio" satisfies LLMConfigSource,
       storedConfigSource: normalizeConfigSource(llm.configSource),
@@ -3525,6 +3571,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const explicitService = env.values.service?.trim();
     const guessedService = env.values.baseUrl ? guessServiceFromBaseUrl(env.values.baseUrl) : null;
     const service = explicitService || guessedService || "custom";
+    if (service === "vllm" || localOnlyProject(llm)) {
+      return c.json({ error: "请在 vLLM 专用服务页管理配置，不能导入通用环境密钥" }, 400);
+    }
 
     const entry: ServiceConfigEntry = service === "custom"
       ? {
@@ -3573,6 +3622,16 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         return defaults;
       });
       if (resetKeys.has(String(body.service ?? llm.service))) delete llm.temperature;
+      const entry = normalizeServiceConfig(llm.services).find(s => s.service === "vllm");
+      if (entry) {
+        try {
+          const settings = VllmSettingsSchema.parse(entry.vllm ?? {});
+          vllmBaseUrl(entry.baseUrl, settings.localOnly);
+          if (entry.stream || (entry.apiFormat && entry.apiFormat !== "chat")) throw new Error("vLLM requires non-streaming Chat Completions");
+        } catch (error) {
+          return c.json({ error: String(error) }, 400);
+        }
+      }
     }
     if (body.defaultModel !== undefined) {
       llm.defaultModel = body.defaultModel;
@@ -3594,6 +3653,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     }
     syncTopLevelLlmMirror(llm);
     await saveRawConfig(root, config);
+    modelListCache.clear();
     return c.json({ ok: true });
   });
 
@@ -3703,6 +3763,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const config = await loadRawConfig(root);
     const llm = (config.llm as Record<string, unknown> | undefined) ?? {};
     const existingServices = normalizeServiceConfig(llm.services);
+    if (service === "vllm" && llm.service === "vllm") return c.json({ error: "请先切换默认服务再删除 vLLM" }, 400);
     const nextServices = existingServices.filter((entry) => serviceConfigKey(entry) !== service);
 
     if (!config.llm) config.llm = {};
@@ -3723,8 +3784,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   app.post("/api/v1/services/:service/test", async (c) => {
     const service = c.req.param("service");
-    const { apiKey, baseUrl, apiFormat, stream, preferredModel } = await c.req.json<{
+    const { apiKey, baseUrl, apiFormat, stream, preferredModel, vllm } = await c.req.json<{
       apiKey: string;
+      vllm?: VllmSettings;
       baseUrl?: string;
       apiFormat?: LLMApiFormat;
       stream?: boolean;
@@ -3760,6 +3822,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       apiKey: apiKey?.trim() ?? "",
       baseUrl: resolvedBaseUrl,
       preferredModel: preferredModel?.trim() || undefined,
+      vllm,
       preferredApiFormat: apiFormat,
       preferredStream: stream,
       proxyUrl: typeof llm.proxyUrl === "string" ? llm.proxyUrl : undefined,
@@ -3779,7 +3842,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         ok: false,
         error: probe.error ?? connectionFailed,
         probe: probeStatus,
-        chat: null,
+        chat: probe.chat === undefined ? null : { ok: probe.chat },
+        ...(probe.tools !== undefined ? { tools: { ok: probe.tools } } : {}),
       }, 400);
     }
 
@@ -3796,7 +3860,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       },
       // B12 新字段：两步验证状态
       probe: probeStatus,
-      chat: null,  // probeServiceCapabilities 本身只做 probe，chat hello 在 Studio 的 follow-up 调用里单独触发
+      chat: probe.chat === undefined ? null : { ok: probe.chat },
+      ...(probe.tools !== undefined ? { tools: { ok: probe.tools } } : {}),
     });
   });
 
@@ -3845,7 +3910,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         const configured = configuredById.has(ep.id);
         const optional = isApiKeyOptionalForEndpoint({
           provider: resolveServiceProviderFamily(ep.id) ?? "openai",
-          baseUrl: resolveServicePreset(ep.id)?.baseUrl ?? ep.baseUrl,
+          baseUrl: configuredById.get(ep.id)?.baseUrl ?? resolveServicePreset(ep.id)?.baseUrl ?? ep.baseUrl,
         });
         return Boolean(secrets.services[ep.id]?.apiKey) || (optional && configured);
       });
@@ -3868,6 +3933,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
             name: id,
             ...(typeof known?.maxOutput === "number" ? { maxOutput: known.maxOutput } : {}),
             ...(known && known.contextWindowTokens > 0 ? { contextWindow: known.contextWindowTokens } : {}),
+            ...(ep.id === "vllm" ? {
+              contextWindow: vllmSettings({ services: configuredServices }).contextWindow,
+              maxOutput: vllmSettings({ services: configuredServices }).maxOutputTokens,
+            } : {}),
           };
         });
       return { service: ep.id, label: ep.label, models };
@@ -3885,7 +3954,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       // no config file
     }
 
-    const customs = normalizeServiceConfig((config.llm as Record<string, unknown> | undefined)?.services)
+    const llm = (config.llm as Record<string, unknown> | undefined) ?? {};
+    if (localOnlyProject(llm)) return c.json({ groups: [] });
+    const customs = normalizeServiceConfig(llm.services)
       .filter((s) => s.service === "custom")
       .map((s) => ({
         id: `custom:${s.name ?? "Custom"}`,
@@ -3917,6 +3988,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   app.get("/api/v1/services/:service/models", async (c) => {
     const service = c.req.param("service");
+    if (service !== "vllm" && localOnlyProject((await loadRawConfig(root)).llm as Record<string, unknown> ?? {})) {
+      return c.json({ models: [] });
+    }
     const refresh = c.req.query("refresh") === "1";
     const secrets = await loadSecrets(root);
     const apiKey = c.req.query("apiKey") || secrets.services[service]?.apiKey || "";
@@ -3950,7 +4024,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const enriched = await listModelsForService(
       isCustomServiceId(service) ? "custom" : service,
       apiKey,
-      isCustomServiceId(service) ? resolvedBaseUrl ?? undefined : undefined,
+      isCustomServiceId(service) || service === "vllm" ? resolvedBaseUrl : undefined,
+      configuredEntry?.vllm,
     );
     const liveModels = filterTextChatModels(enriched).map((m) => ({
       id: m.id,
@@ -4722,7 +4797,13 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     try {
       // Load config + create LLM client (pipeline created after model resolution)
       const config = await loadCurrentProjectConfig({ requireApiKey: false });
-      const client = createLLMClient(config.llm);
+      if (isLocalOnly(config.llm) && reqService && reqService !== "vllm") {
+        return c.json({ error: "vLLM localOnly: 请先在项目设置中切换默认服务" }, 400);
+      }
+      if (reqService === "vllm" && !reqModel && config.llm.service !== "vllm") {
+        return c.json({ error: "请同时选择 vLLM 服务和模型" }, 400);
+      }
+      const client = createLLMClient(config.llm.service === "vllm" && reqModel ? { ...config.llm, model: reqModel } : config.llm);
 
       const loadedBookSession = await loadBookSession(root, sessionId);
       if (!loadedBookSession) {
@@ -4869,6 +4950,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
             root,
             await resolveConfiguredServiceBaseUrl(root, reqService),
             configuredEntry?.apiFormat,
+            configuredEntry,
           );
           resolvedModel = resolved.model;
           resolvedApiKey = resolved.apiKey;
@@ -4887,12 +4969,18 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         }
       }
 
+      if (!resolvedModel && config.llm.service === "vllm") {
+        // An unavailable local model is an error, not permission to try a cloud secret.
+        resolvedModel = client._piModel;
+        resolvedApiKey = client._apiKey;
+      }
       if (!resolvedModel) {
-        // 2. Try defaultModel from new config format
+        // 2. Prefer the selected service, not the first row in the catalog.
         const rawConfig = config.llm as unknown as Record<string, unknown>;
         const defaultModel = rawConfig.defaultModel as string | undefined;
         const servicesArr = normalizeServiceConfig(rawConfig.services);
-        const firstService = servicesArr[0];
+        const firstService = servicesArr.find(entry => serviceConfigKey(entry) === rawConfig.service)
+          ?? servicesArr.find(entry => entry.service !== "vllm");
         if (firstService?.service && defaultModel && isTextChatModelId(defaultModel)) {
           try {
             const resolved = await resolveServiceModel(
@@ -4912,6 +5000,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         // 3. Try first connected service from secrets
         const secrets = await loadSecrets(root);
         for (const [svcName, svcData] of Object.entries(secrets.services)) {
+          if (svcName === "vllm") continue;
           if (svcData?.apiKey) {
             try {
               const models = await listModelsForService(svcName, svcData.apiKey);
@@ -4947,17 +5036,16 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       const configuredEntry = reqService ? await resolveConfiguredServiceEntry(root, reqService) : undefined;
 
       // Create pipeline with the frontend-selected model for capability workers.
-      // Don't spread config.llm — its baseUrl/provider belong to the old service.
-      // Let createLLMClient resolve baseUrl from the service preset.
       const pipelineClient = (reqService && reqModel && resolvedModel)
         ? createLLMClient({
             ...config.llm,
             service: configuredEntry?.service ?? reqService,
+            provider: resolveServiceProviderFamily(reqService) ?? "custom",
             model: reqModel,
             apiKey: resolvedApiKey ?? "",
             ...(configuredEntry?.apiFormat ? { apiFormat: configuredEntry.apiFormat } : {}),
             ...(configuredEntry?.stream !== undefined ? { stream: configuredEntry.stream } : {}),
-            baseUrl: configuredEntry?.baseUrl ?? "",
+            baseUrl: resolvedModel.baseUrl,
           } as any)
         : client;
       // Only a structured action request can start a production task. Free text
@@ -4974,7 +5062,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       const pipeline = new PipelineRunner(await buildPipelineConfig({
         client: pipelineClient,
         model: reqModel ?? config.llm.model,
-        currentConfig: config,
+        currentConfig: pipelineClient.service === "vllm"
+          ? { ...config, modelOverrides: vllmSettings(config.llm).modelOverrides }
+          : config,
         sessionIdForSSE: bookSession.sessionId,
         bookIdForSettings: activeBookId ?? undefined,
         ...(confirmedTaskId ? { executionIdForSSE: confirmedTaskId } : {}),
@@ -5042,7 +5132,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
             timestamp: Date.now(),
           }], instruction, { sessionKind });
 
-          const confirmedOutcome = await executeConfirmedProductionAction({
+          const confirmedOutcome = await withModelPolicy(model, () => executeConfirmedProductionAction({
             pipeline,
             root,
             sessionId: bookSession.sessionId,
@@ -5064,7 +5154,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
               sourceRequestId,
             ),
             ...(playMode ? { playMode } : {}),
-          });
+          }));
           const exec = confirmedOutcome.execution;
 
           let createdBookId: string | null = null;
@@ -5721,14 +5811,22 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   app.get("/api/v1/project/model-overrides", async (c) => {
     const raw = JSON.parse(await readFile(join(root, "inkos.json"), "utf-8"));
+    if (raw.llm?.service === "vllm") return c.json({ overrides: vllmSettings(raw.llm).modelOverrides });
     return c.json({ overrides: raw.modelOverrides ?? {} });
   });
 
   app.put("/api/v1/project/model-overrides", async (c) => {
-    const { overrides } = await c.req.json<{ overrides: Record<string, unknown> }>();
+    const { overrides, service } = await c.req.json<{ overrides: Record<string, unknown>; service?: string }>();
     const configPath = join(root, "inkos.json");
     const raw = JSON.parse(await readFile(configPath, "utf-8"));
-    raw.modelOverrides = overrides;
+    if (service && service !== raw.llm?.service) return c.json({ error: "项目服务已切换，请刷新角色配置" }, 409);
+    if (raw.llm?.service === "vllm") {
+      const entry = (raw.llm.services as ServiceConfigEntry[] | undefined)?.find(s => s.service === "vllm");
+      if (!entry) return c.json({ error: "Please configure vLLM first" }, 400);
+      const checked = VllmSettingsSchema.safeParse({ ...entry.vllm, modelOverrides: overrides });
+      if (!checked.success) return c.json({ error: "vLLM 角色只能指定当前端点的模型名" }, 400);
+      entry.vllm = checked.data;
+    } else raw.modelOverrides = overrides;
     const { writeFile: writeFileFs } = await import("node:fs/promises");
     await writeFileFs(configPath, JSON.stringify(raw, null, 2), "utf-8");
     return c.json({ ok: true });

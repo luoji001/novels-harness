@@ -1,12 +1,63 @@
 import { Command } from "commander";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { findProjectRoot, log, logError, GLOBAL_CONFIG_DIR, GLOBAL_ENV_PATH } from "../utils.js";
-import { listModelsForService } from "@actalk/inkos-core";
+import { findProjectRoot, loadConfig, log, logError, GLOBAL_CONFIG_DIR, GLOBAL_ENV_PATH, parseLLMOverridesFromArgv } from "../utils.js";
+import {
+  commitAtomicFileSet, listModelsForService, probeVllm, ProjectConfigSchema, resolveServicePreset,
+  vllmBaseUrl, vllmSettings, type ProjectConfig,
+} from "@actalk/inkos-core";
 import { formatListModelsEmpty, formatListModelsHeader, resolveCliLanguage } from "../localization.js";
 
 export const configCommand = new Command("config")
   .description("Manage project configuration");
+
+configCommand
+  .command("test-vllm")
+  .description("Check the vLLM catalog, chat and structured tool calls without switching services")
+  .action(async () => {
+    try {
+      const { llm } = await loadConfig({ cli: { service: "vllm" } });
+      const result = await probeVllm({
+        baseUrl: llm.baseUrl, apiKey: llm.apiKey, model: llm.model, settings: vllmSettings(llm),
+      });
+      log(JSON.stringify(result, null, 2));
+      if (!result.ok) process.exitCode = 1;
+    } catch (error) {
+      logError(String(error));
+      process.exitCode = 1;
+    }
+  });
+
+configCommand
+  .command("use-service <service> [model]")
+  .description("Switch the project default to a configured service without making a model request")
+  .action(async (service: string, model?: string) => {
+    try {
+      const root = findProjectRoot();
+      const raw: ProjectConfig = JSON.parse(await readFile(join(root, "inkos.json"), "utf8"));
+      const { llm } = raw;
+      const entry = llm.services?.find(s => s.service === service);
+      const preset = resolveServicePreset(service);
+      if (!entry || !preset || service === "custom") throw new Error(`Unknown or unconfigured service: ${service}`);
+      const selected = model ?? (llm.service === service ? llm.defaultModel ?? llm.model : entry.models?.[0]);
+      if (!selected || !entry.models?.includes(selected)) throw new Error("Choose a model from the service's saved model list");
+      const baseUrl = service === "vllm" ? vllmBaseUrl(entry.baseUrl, vllmSettings(llm).localOnly)
+        : entry.baseUrl ?? preset.baseUrl;
+      if (llm.apiKey && llm.service !== service) throw new Error("Move the inline key to the service secret store before switching services");
+      Object.assign(llm, {
+        service, configSource: "studio", provider: preset.providerFamily, baseUrl,
+        model: selected, defaultModel: selected, temperature: entry.temperature,
+        apiFormat: entry.apiFormat ?? (preset.api === "anthropic-messages" ? "anthropic" : preset.api === "openai-responses" ? "responses" : "chat"),
+        stream: entry.stream ?? service !== "vllm",
+      });
+      ProjectConfigSchema.parse(raw);
+      await commitAtomicFileSet({ rootDir: root, writes: [{ relativePath: "inkos.json", content: `${JSON.stringify(raw, null, 2)}\n` }] });
+      log(`Project service: ${service} / ${selected}`);
+    } catch (error) {
+      logError(String(error));
+      process.exitCode = 1;
+    }
+  });
 
 configCommand
   .command("set")
@@ -160,8 +211,18 @@ configCommand
     }
   });
 
-const KNOWN_AGENTS = ["writer", "auditor", "reviser", "architect", "radar", "chapter-analyzer"] as const;
+const KNOWN_AGENTS = ["writer", "auditor", "reviser", "architect", "planner", "composer", "state-validator", "stateValidator", "radar", "chapter-analyzer"] as const;
 const ENV_VAR_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function roleTarget(config: ProjectConfig) {
+  const service = parseLLMOverridesFromArgv(process.argv.slice(2)).service ?? config.llm.service;
+  if (service !== "vllm") return config;
+  const entry = config.llm.services?.find(s => s.service === "vllm");
+  if (!entry) throw new Error("Configure vllm in llm.services first");
+  entry.vllm ??= vllmSettings(config.llm);
+  entry.vllm.modelOverrides ??= {};
+  return entry.vllm;
+}
 
 function validateApiKeyEnvName(value: string): string | undefined {
   if (ENV_VAR_NAME_PATTERN.test(value)) return undefined;
@@ -201,10 +262,12 @@ configCommand
     try {
       const raw = await readFile(configPath, "utf-8");
       const config = JSON.parse(raw);
-      const overrides = config.modelOverrides ?? {};
+      const target = roleTarget(config);
+      const overrides = target.modelOverrides ?? {};
 
       const hasProviderOpts = opts.baseUrl || opts.provider || opts.apiKeyEnv || opts.stream === false;
       if (hasProviderOpts) {
+        if (target !== config) throw new Error("vLLM roles use the dedicated endpoint; supply only the model name");
         const override: Record<string, unknown> = { model };
         if (opts.baseUrl) override.baseUrl = opts.baseUrl;
         if (opts.provider) override.provider = opts.provider;
@@ -212,7 +275,7 @@ configCommand
         if (opts.stream === false) override.stream = false;
         config.modelOverrides = { ...overrides, [agent]: override };
       } else {
-        config.modelOverrides = { ...overrides, [agent]: model };
+        target.modelOverrides = { ...overrides, [agent]: model };
       }
 
       await writeFile(configPath, JSON.stringify(config, null, 2), "utf-8");
@@ -234,13 +297,14 @@ configCommand
     try {
       const raw = await readFile(configPath, "utf-8");
       const config = JSON.parse(raw);
-      const overrides = config.modelOverrides;
+      const target = roleTarget(config);
+      const overrides = target.modelOverrides;
       if (!overrides || !(agent in overrides)) {
         log(`No model override for "${agent}".`);
         return;
       }
       const { [agent]: _, ...rest } = overrides;
-      config.modelOverrides = Object.keys(rest).length > 0 ? rest : undefined;
+      target.modelOverrides = Object.keys(rest).length > 0 || target !== config ? rest : undefined;
       await writeFile(configPath, JSON.stringify(config, null, 2), "utf-8");
       log(`Removed model override for ${agent}. Will use default model.`);
     } catch (e) {
@@ -254,12 +318,8 @@ configCommand
   .description("Show model routing for all agents")
   .option("--json", "Output JSON")
   .action(async (opts) => {
-    const root = findProjectRoot();
-    const configPath = join(root, "inkos.json");
-
     try {
-      const raw = await readFile(configPath, "utf-8");
-      const config = JSON.parse(raw);
+      const config = await loadConfig({ requireApiKey: false });
       const defaultModel = config.llm?.model ?? "(not set)";
       const overrides: Record<string, unknown> = config.modelOverrides ?? {};
 
@@ -304,9 +364,10 @@ configCommand
   .option("--base-url <url>", "Live /models probe baseUrl (for custom/newapi)")
   .option("--json", "Output as JSON")
   .action(async (service: string, opts: { apiKey?: string; baseUrl?: string; json?: boolean }) => {
-    const apiKey = opts.apiKey ?? process.env.INKOS_LLM_API_KEY;
+    const local = service === "vllm" ? (await loadConfig({ cli: { service } })).llm : undefined;
+    const apiKey = opts.apiKey ?? (local ? local.apiKey : process.env.INKOS_LLM_API_KEY);
     const language = resolveCliLanguage();
-    const models = await listModelsForService(service, apiKey, opts.baseUrl);
+    const models = await listModelsForService(service, apiKey, opts.baseUrl ?? local?.baseUrl, local && vllmSettings(local));
     if (models.length === 0) {
       logError(formatListModelsEmpty(language, service));
       process.exit(1);

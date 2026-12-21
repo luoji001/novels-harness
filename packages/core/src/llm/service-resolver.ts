@@ -1,12 +1,15 @@
 import { getModel } from "@mariozechner/pi-ai";
 import type { Model, Api } from "@mariozechner/pi-ai";
 import { resolveServicePiProvider, resolveServicePreset } from "./service-presets.js";
-import { getServiceApiKey } from "./secrets.js";
+import { getServiceApiKey, loadSecrets } from "./secrets.js";
 import { getEndpoint } from "./providers/index.js";
 import { lookupModel } from "./providers/lookup.js";
 import { resolveChatCompat } from "./model-request-capabilities.js";
 import { isApiKeyOptionalForEndpoint } from "../utils/llm-endpoint-auth.js";
 import { toPiApi, type LLMApiFormat } from "./api-format.js";
+import { createLLMClient } from "./provider.js";
+import { LLMConfigSchema, type LLMServiceEntry } from "../models/project.js";
+import { vllmBaseUrl } from "./vllm.js";
 
 export interface ResolvedModel {
   model: Model<Api>;
@@ -29,7 +32,18 @@ export async function resolveServiceModel(
   projectRoot: string,
   customBaseUrl?: string,
   customApiFormat?: LLMApiFormat,
+  entry?: LLMServiceEntry,
 ): Promise<ResolvedModel> {
+  if (service === "vllm") {
+    const baseUrl = vllmBaseUrl(customBaseUrl ?? entry?.baseUrl, entry?.vllm?.localOnly);
+    const apiKey = (await loadSecrets(projectRoot)).services.vllm?.apiKey ?? "";
+    if (!apiKey && !isApiKeyOptionalForEndpoint({ baseUrl })) throw new ServiceApiKeyNotFoundError(service);
+    const client = createLLMClient(LLMConfigSchema.parse({
+      service, baseUrl, apiKey, model: modelId, provider: "openai", stream: false,
+      services: entry ? [entry] : [],
+    }));
+    return { model: client._piModel!, apiKey };
+  }
   // Determine pi-ai provider
   const baseService = service.startsWith("custom:") ? "custom" : service;
   const preset = resolveServicePreset(baseService);

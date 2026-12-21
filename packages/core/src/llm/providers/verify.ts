@@ -4,6 +4,7 @@ import { fetchWithProxy } from "../../utils/proxy-fetch.js";
 import type { LLMApiFormat } from "../api-format.js";
 
 export interface VerifyResult {
+  readonly tools?: { readonly ok: boolean; readonly error?: string };
   readonly recommendedTransport?: {
     readonly apiFormat?: LLMApiFormat;
     readonly stream?: boolean;
@@ -66,6 +67,17 @@ export async function verifyService(
   apiKey: string,
   opts?: { checkModel?: string; baseUrl?: string; proxyUrl?: string },
 ): Promise<VerifyResult> {
+  if (service === "vllm") {
+    const { probeVllm } = await import("../vllm-probe.js");
+    const provider = getEndpoint(service)!;
+    const check = await probeVllm({ apiKey, baseUrl: opts?.baseUrl ?? provider.baseUrl, model: opts?.checkModel });
+    return {
+      recommendedTransport: provider.transportDefaults,
+      probe: { ok: !!check.selectedModel, models: check.models.length, error: check.error },
+      chat: { ok: check.chat, error: check.chat ? undefined : check.error },
+      tools: { ok: check.tools, error: check.error },
+    };
+  }
   const probeResult = await probe(service, apiKey, opts?.baseUrl, opts?.proxyUrl);
 
   const provider = getEndpoint(service);

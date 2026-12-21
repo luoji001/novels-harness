@@ -8,6 +8,23 @@ import {
   saveServiceConfig,
 } from "./service-detail-state";
 
+it("saves a vLLM draft without activating it, probing or putting the key in the project", async () => {
+  const fetchJsonImpl = vi.fn().mockResolvedValue({ ok: true });
+  const result = await saveServiceConfig({
+    effectiveServiceId: "vllm", serviceId: "vllm", isCustom: false, resolvedCustomName: "",
+    baseUrl: "http://127.0.0.1:18081/v1", apiKey: "dedicated-key", apiFormat: "chat", stream: false,
+    temperature: "", detectedModel: "", configuredModels: ["local-8b"],
+    vllm: { localOnly: true, maxRetries: 0, maxOutputTokens: 2048, contextWindow: 8192 }, fetchJsonImpl,
+  });
+  expect(result.status.state).toBe("saved");
+  expect(fetchJsonImpl.mock.calls.map(([path]) => path)).toEqual(["/services/config", "/services/vllm/secret"]);
+  const body = JSON.parse(fetchJsonImpl.mock.calls[0][1].body);
+  expect(body.service).toBeUndefined();
+  expect(body.defaultModel).toBeUndefined();
+  expect(body.services[0]).toMatchObject({ service: "vllm", vllm: { localOnly: true, maxRetries: 0 } });
+  expect(JSON.stringify(body)).not.toContain("dedicated-key");
+});
+
 describe("mergeServiceDetailModels", () => {
   it("keeps discovered and user-added models in one stable catalog", () => {
     expect(mergeServiceDetailModels(

@@ -26,6 +26,21 @@
         ],
         "temperature": 1,
         "stream": true
+      },
+      {
+        "service": "vllm",
+        "name": "本地 vLLM 8B",
+        "baseUrl": "http://127.0.0.1:18081/v1",
+        "models": ["local-8b"],
+        "apiFormat": "chat",
+        "stream": false,
+        "vllm": {
+          "contextWindow": 32768,
+          "maxOutputTokens": 8192,
+          "maxRetries": 2,
+          "localOnly": true,
+          "modelOverrides": {}
+        }
       }
     ]
   },
