@@ -31,6 +31,7 @@ export async function persistChapterArtifacts(params: {
     createdAt: now,
     updatedAt: now,
     observations: [...params.auditResult.observations],
+    reviewedContentHash: params.auditResult.unavailable ? undefined : params.auditResult.reviewedContentHash,
     provenance: "generated",
     pendingStateProjection: params.pendingStateProjection,
     lengthTelemetry: params.lengthTelemetry,

@@ -9,6 +9,8 @@ export const ChapterMetaSchema = z.object({
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
   observations: z.array(ObservationSchema),
+  // An empty observation list alone does not prove a successful review.
+  reviewedContentHash: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional(),
   pendingStateProjection: z.object({
     status: z.literal("degraded"), lastAppliedChapter: z.number().int().min(0),
     missingStages: z.array(z.literal("state-projection")).length(1), code: z.string().min(1),

@@ -14,6 +14,7 @@ test-project/
 .gstack/
 .worktrees/
 docs/*
+!docs/publisher.md
 !docs/harness-result-first-redesign.md
 novel-to-comic-research.docx
 .pnpm-store/
@@ -36,3 +37,4 @@ translations/
 inkos.json
 !novels/inkos.json
 CLAUDE.md
+**/.publisher/

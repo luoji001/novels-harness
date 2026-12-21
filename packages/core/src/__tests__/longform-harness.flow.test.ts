@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {createServer} from 'node:http';
 import {once} from 'node:events';
+import { execFileSync } from "node:child_process";
 import {ComposerAgent} from '../agents/composer.js';
 import {PipelineRunner} from '../pipeline/runner.js';
 import {createLLMClient} from '../llm/provider.js';
@@ -38,6 +39,57 @@ describe("long-form harness mini-flow", () => {
     vi.restoreAllMocks();
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   });
+
+  it("keeps ten persisted chapter reviews publishable across a serial run", async () => {
+    const root = await tempRoot();
+    const id = "ten-chapters";
+    const state = new StateManager(root);
+    const now = new Date().toISOString();
+    await state.saveBookConfig(id, { id, title: "十日之约（联调样书）", language: "en", genre: "悬疑",
+      platform: "other", status: "active", chapterWordCount: 10, targetChapters: 10,
+      createdAt: now, updatedAt: now });
+    const bookDir = state.bookDir(id);
+    await mkdir(join(bookDir, "story/outline"), { recursive: true });
+    await mkdir(join(bookDir, "story/runtime"), { recursive: true });
+    for (const [file, content] of Object.entries({
+      "outline/story_frame.md": "The witness leaves.",
+      "outline/volume_map.md": "Ten days.",
+      "book_rules.md": "# Rules\nPreserve facts.",
+      "book_rules.json": JSON.stringify({ version: "2", prohibitions: [], enableFullCastTracking: false, allowedDeviations: [] }),
+    })) await writeFile(join(bookDir, "story", file), content);
+    await createInitialRuntimeState({ bookDir, language: "en" });
+    await state.saveChapterIndex(id, []);
+    for (let chapter=1;chapter<=10;chapter++) {
+      const goal=`Continue the witness story on day ${chapter}.`;
+      await savePersistedPlan(bookDir, { intent:{chapter,goal}, memo:{chapter,goal,body:goal,threadRefs:[]},
+        intentMarkdown:goal, runtimePath:`runtime/chapter-${chapter}.intent.md`, plannerInputs:[] });
+    }
+    vi.spyOn(WriterAgent.prototype, "writeChapter").mockImplementation(async ({chapterNumber}) => ({
+      ...chapterOutput(chapterNumber), content:`Day ${chapterNumber}. The witness closes the ledger and leaves the room.`,
+    }));
+    vi.spyOn(ContinuityAuditor.prototype, "auditChapter").mockImplementation(async (_, text, number) => ({
+      summary:"Reviewed", observations:[], reviewedContentHash:chapterReviewContentHash(text,number),
+    }));
+    vi.spyOn(StateValidatorAgent.prototype,"validate").mockResolvedValue({consistent:true,reconciliationRequired:false,observations:[]});
+    const client = createLLMClient({service:"custom",provider:"openai",configSource:"studio",model:"fixture",
+      apiKey:"fixture",baseUrl:"http://127.0.0.1:1/v1",apiFormat:"chat",stream:false,thinkingBudget:0,temperature:0});
+    const runner = new PipelineRunner({projectRoot:root,client,model:"fixture"});
+    await runner.writeChapters(id,10,{startChapterNumber:1});
+    const chapters=await state.loadChapterIndex(id);
+    expect(chapters).toHaveLength(10);
+    for (const chapter of chapters) {
+      expect(chapter.reviewedContentHash).toBe(chapterReviewContentHash(
+        `Day ${chapter.number}. The witness closes the ledger and leaves the room.`,chapter.number));
+      expect(chapter.pendingStateProjection).toBeUndefined();
+    }
+    // Optional cross-repo test: only an explicitly supplied loopback fixture can receive these chapters.
+    if(process.env.INKOS_TEST_SITE){
+      expect(process.env.INKOS_TEST_SITE).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      const output=execFileSync(process.execPath,["../../scripts/publish-sync.mjs","--dir",root,"--book",id],
+        {encoding:"utf8",env:{...process.env,PUBLISHER_URL:process.env.INKOS_TEST_SITE}});
+      expect(JSON.parse(output)).toMatchObject({sent:11,blocked:[]});
+    }
+  },30000);
 
   it('publishes each completed chapter before a later chapter in the same batch fails',async()=>{
     const root=await tempRoot(),id='batch',state=new StateManager(root);

@@ -34,16 +34,14 @@
     "verify:publish-manifests": "node scripts/verify-no-workspace-protocol.mjs packages/core packages/cli packages/studio",
     "release": "pnpm build && pnpm test",
     "inkos": "node packages/cli/dist/index.js",
-    "shuangwen:auto": "node scripts/auto-shuangwen.mjs"
+    "shuangwen:auto": "node scripts/auto-shuangwen.mjs",
+    "publish:sync": "node scripts/publish-sync.mjs",
+    "publish:book": "node scripts/publish-sync.mjs --whole",
+    "publish:chapter": "node scripts/publish-sync.mjs --single",
+    "test:publisher": "node --test scripts/publisher.test.mjs"
   },
   "engines": {
     "node": ">=22.16.0",
     "pnpm": ">=9.0.0"
-  },
-  "pnpm": {
-    "overrides": {
-      "@mariozechner/pi-ai": "0.67.1",
-      "@mariozechner/pi-agent-core": "0.67.1"
-    }
   }
 }

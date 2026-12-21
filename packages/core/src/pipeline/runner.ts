@@ -902,6 +902,7 @@ export class PipelineRunner {
             ...ch,
             updatedAt: new Date().toISOString(),
             observations: [...result.observations],
+            reviewedContentHash: result.unavailable ? undefined : result.reviewedContentHash,
           }
         : ch,
     );
@@ -1173,6 +1174,7 @@ export class PipelineRunner {
             wordCount: revisedCount,
             updatedAt: new Date().toISOString(),
             observations: [...postRevisionObservations],
+            reviewedContentHash: postRevision.unavailable ? undefined : postRevision.reviewedContentHash,
             provenance: "edited" as const,
             pendingStateProjection: isLatestChapter && settledRevision.runtimeStateApplied ? undefined : {
               status:"degraded" as const, missingStages:["state-projection" as const], lastAppliedChapter:baselineChapter,
@@ -1185,6 +1187,7 @@ export class PipelineRunner {
         if (ch.number > targetChapter) {
           return {
             ...ch,
+            reviewedContentHash: undefined,
             updatedAt: new Date().toISOString(),
             observations: [
               ...ch.observations.filter((observation) => observation.code !== "upstream-revision"),

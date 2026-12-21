@@ -26,6 +26,7 @@ function parseArgs(argv) {
     words: undefined,
     maxRevise: 2,
     deslop: false,
+    publish: false,
     cooldown: 5,
     service: undefined,
     model: undefined,
@@ -43,6 +44,7 @@ function parseArgs(argv) {
     else if (arg === "--words") opts.words = Number.parseInt(next(), 10);
     else if (arg === "--max-revise") opts.maxRevise = Number.parseInt(next(), 10);
     else if (arg === "--deslop") opts.deslop = true;
+    else if (arg === "--publish") opts.publish = true;
     else if (arg === "--no-deslop") opts.deslop = false;
     else if (arg === "--cooldown") opts.cooldown = Number.parseInt(next(), 10);
     else if (arg === "--service") opts.service = next();
@@ -63,6 +65,7 @@ function printHelp() {
   --words <n>          覆盖每章目标字数（例如: 3000）
   --max-revise <n>     每章审稿发现实质问题后的最大自动返工轮次（默认: 2，0=不自动返工）
   --deslop             每章定稿前额外跑一轮 anti-detect 语义去 AI 味（默认关闭以省 token）
+  --publish            按最终落盘的审稿结果同步章节到书站（默认关闭）
   --cooldown <sec>     章间冷却秒数（默认: 5）
   --service <id>       临时覆盖模型服务（如 google）
   --model <id>         临时覆盖模型（如 gemini-2.5-pro / gemini-3.1-pro-preview）
@@ -138,6 +141,16 @@ async function main() {
   }
 
   const globalFlags = [];
+  let publisher;
+  if (opts.publish) {
+    publisher = await import("./publisher.mjs");
+    publisher.connection();
+    if (!opts.book) {
+      const ids = await publisher.bookIds(opts.dir);
+      if (ids.length !== 1) throw new Error("请用 --book 指定要发布的书籍");
+      opts.book = ids[0];
+    }
+  }
   if (opts.service) globalFlags.push("--service", opts.service);
   if (opts.model) globalFlags.push("--model", opts.model);
 
@@ -158,7 +171,8 @@ async function main() {
       throw new Error(`未获得有效的章节返回结果: ${JSON.stringify(chapters)}`);
     }
 
-    let currentIssues = extractActionableIssues(chapter.observations);
+    let finalReview = chapter.observations;
+    let currentIssues = extractActionableIssues(finalReview);
     console.log(
       `[第${chapter.chapterNumber}章] 《${chapter.title}》 初稿完成 | ${chapter.wordCount} 字 | 检出实质问题: ${currentIssues.length} 条`,
     );
@@ -179,7 +193,8 @@ async function main() {
       reviseArgs.push(String(chapter.chapterNumber), "--mode", "rewrite", "--brief", reviseBrief, "--json");
 
       const revised = await runInkOS(reviseArgs, opts.dir);
-      currentIssues = extractActionableIssues(revised.observations);
+      finalReview = revised.observations;
+      currentIssues = extractActionableIssues(finalReview);
       console.log(
         `[第${chapter.chapterNumber}章] 返工第 ${round} 轮结束 | changed=${revised.changed} | ${revised.wordCount} 字 | 剩余实质问题: ${currentIssues.length} 条`,
       );
@@ -203,13 +218,27 @@ async function main() {
         "--json",
       );
       const deslopped = await runInkOS(deslopArgs, opts.dir);
+      finalReview = deslopped.observations;
+      currentIssues = extractActionableIssues(finalReview);
       console.log(`[第${chapter.chapterNumber}章] 去 AI 味完成 | changed=${deslopped.changed} | ${deslopped.wordCount} 字`);
     }
 
-    if (currentIssues.length > 0) {
+    if (!Array.isArray(finalReview) || finalReview.some(o => !o || o.code === "review-unavailable" || o.assessment === "unavailable" || o.category === "execution")) {
+      console.warn(`[第${chapter.chapterNumber}章] 审稿不完整，需复审。`);
+    } else if (currentIssues.length > 0) {
       console.warn(`[第${chapter.chapterNumber}章] 提示：达到返工上限后仍有 ${currentIssues.length} 条观察项，建议在 Studio 中抽查。`);
     } else {
-      console.log(`[第${chapter.chapterNumber}章] 闭环质检通过！`);
+      console.log(`[第${chapter.chapterNumber}章] 本轮无待返工项。`);
+    }
+    if (publisher) {
+      try {
+        const result = await publisher.syncBook(opts.dir, opts.book, {chapter: chapter.chapterNumber});
+        console.log("[publisher]", JSON.stringify(result));
+        if (result.blocked.length) process.exitCode = 2;
+      } catch (error) {
+        console.error("[publisher] 未同步，请检查后重试：", error.message);
+        process.exitCode = 1;
+      }
     }
 
     if (i < opts.count && opts.cooldown > 0) {
