@@ -160,7 +160,7 @@ Use evidence chains; do not turn clues into generic atmosphere.
 
 当前 InkOS 将 LLM 配置分成两条清晰路径：**Studio 用可视化服务配置**，**CLI / daemon / 部署环境支持 env 覆盖**。两者不会互相污染。
 
-本地 8B 模型见 [vLLM 配置、检测与切换](docs/vllm.md)。`novels` 已预设独立的 `vllm` 服务，默认仍使用 Google Gemini。
+本地 8B 模型见 [vLLM 配置、检测与切换](docs/vllm.md)；本机 Antigravity CLI 订阅渠道见 [agy CLI 接入说明](docs/agy.md)。
 
 #### 方式一：Studio 服务配置（推荐）
 

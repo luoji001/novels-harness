@@ -19,6 +19,8 @@ import { lookupModel } from "./providers/lookup.js";
 import { applyModelRequestCapabilities, resolveChatCompat } from "./model-request-capabilities.js";
 import { fetchWithProxy } from "../utils/proxy-fetch.js";
 import { assertModelPolicy, postVllm, vllmBaseUrl, vllmModelSettings, vllmSettings } from "./vllm.js";
+import { agyModelSettings, agySettings, formatAgyChatPrompt, inferAgyModelLimits, runAgyStreamChat } from "./agy.js";
+import { AGY } from "./providers/endpoints/agy.js";
 import { isApiKeyOptionalForEndpoint } from "../utils/llm-endpoint-auth.js";
 import { createLeadingThinkTagStripper, stripLeadingThinkBlock } from "./think-tag-stripper.js";
 import {
@@ -341,10 +343,26 @@ export interface LLMClient {
 
 // === Factory ===
 
-function modelProperties(service: string, model: string, vllm?: ReturnType<typeof vllmSettings>) {
+function modelProperties(
+  service: string,
+  model: string,
+  vllm?: ReturnType<typeof vllmSettings>,
+  agy?: ReturnType<typeof agySettings>,
+) {
   if (vllm) return {
     id: model, name: model, contextWindow: vllm.contextWindow, maxTokens: vllm.maxOutputTokens, vllm,
   };
+  if (agy) {
+    const card = lookupModel("agy", model);
+    const inferred = inferAgyModelLimits(model);
+    return {
+      id: model,
+      name: model,
+      contextWindow: card?.contextWindowTokens ?? inferred.contextWindow,
+      maxTokens: card?.maxOutput ?? inferred.maxOutput,
+      agy,
+    };
+  }
   const card = lookupModel(service, model);
   return {id: card?.deploymentName ?? model, name: model, contextWindow: card?.contextWindowTokens ?? 128_000,
     maxTokens: card?.maxOutput ?? UNKNOWN_MODEL_FALLBACK_MAX_TOKENS};
@@ -355,22 +373,23 @@ export function withLLMModel(client: LLMClient, model: string): LLMClient {
   const base = client._piModel;
   // Embedders can provide a transport without a registered Pi model.
   if (!base || base.name === model || base.id === model) return client;
-  const properties = modelProperties(client.service ?? "custom", model, vllmModelSettings(base));
+  const properties = modelProperties(client.service ?? "custom", model, vllmModelSettings(base), agyModelSettings(base));
   return {...client, _piModel: {...base, ...properties}, defaults: {...client.defaults, maxTokens: properties.maxTokens}};
 }
 
 export function createLLMClient(config: LLMConfig): LLMClient {
   const vllm = config.service === "vllm" ? vllmSettings(config) : undefined;
-  const properties = modelProperties(config.service ?? "custom", config.model, vllm);
+  const agy = config.service === "agy" ? agySettings(config) : undefined;
+  const properties = modelProperties(config.service ?? "custom", config.model, vllm, agy);
   const defaults = {
     temperature: config.temperature,
     maxTokens: properties.maxTokens,
-    thinkingBudget: vllm ? 0 : config.thinkingBudget ?? 0,
-    extra: vllm ? {} : config.extra ?? {},
+    thinkingBudget: vllm || agy ? 0 : config.thinkingBudget ?? 0,
+    extra: vllm || agy ? {} : config.extra ?? {},
   };
 
-  const apiFormat = vllm ? "chat" : config.apiFormat ?? "chat";
-  const stream = vllm ? false : config.stream ?? true;
+  const apiFormat = vllm || agy ? "chat" : config.apiFormat ?? "chat";
+  const stream = vllm || agy ? false : config.stream ?? true;
 
   // --- Build pi-ai Model object ---
   const serviceName = config.service ?? "custom";
@@ -379,13 +398,14 @@ export function createLLMClient(config: LLMConfig): LLMClient {
 
   const piApi = resolvePiApi(serviceName, config.apiFormat, (inkosProvider?.api ?? preset?.api) as PiApi) as PiApi;
   const baseUrl = vllm ? vllmBaseUrl(config.baseUrl || undefined, vllm.localOnly)
-    : config.baseUrl || inkosProvider?.baseUrl || preset?.baseUrl || "";
-  const extraHeaders = vllm ? undefined : sanitizeHttpHeaders(config.headers ?? parseEnvHeaders());
+    : agy ? AGY.baseUrl
+      : config.baseUrl || inkosProvider?.baseUrl || preset?.baseUrl || "";
+  const extraHeaders = vllm || agy ? undefined : sanitizeHttpHeaders(config.headers ?? parseEnvHeaders());
   const compat = piApi === "openai-completions"
     ? resolveChatCompat(inkosProvider?.compat)
     : undefined;
 
-  const provider = !vllm && (config.provider === "anthropic" || piApi === "anthropic-messages") ? "anthropic" : "openai";
+  const provider = !vllm && !agy && (config.provider === "anthropic" || piApi === "anthropic-messages") ? "anthropic" : "openai";
   // pi-ai provider 字段：大多数情况 pi-ai 会按 baseUrl 自动嗅探（openrouter.ai / api.z.ai /
   // api.x.ai / deepseek.com / anthropic.com 等）。这里只列 pi-ai 嗅探不到、需要显式指定的少数情况。
   let piProvider: string;
@@ -395,6 +415,7 @@ export function createLLMClient(config: LLMConfig): LLMClient {
   else if (inkosProvider?.id === "githubCopilot") piProvider = "githubCopilot";
   else if (inkosProvider?.id === "ollama") piProvider = "ollama";
   else if (vllm) piProvider = "vllm";
+  else if (agy) piProvider = "agy";
   else if (inkosProvider?.api === "anthropic-messages") piProvider = "anthropic";
   else piProvider = provider;
 
@@ -420,9 +441,9 @@ export function createLLMClient(config: LLMConfig): LLMClient {
     configSource: config.configSource,
     apiFormat,
     stream,
-    proxyUrl: vllm ? undefined : config.proxyUrl,
+    proxyUrl: vllm || agy ? undefined : config.proxyUrl,
     _piModel: piModel,
-    _apiKey: config.apiKey,
+    _apiKey: agy ? "" : config.apiKey,
     defaults,
   };
 }
@@ -1398,6 +1419,7 @@ async function chatCompletionViaCustomOpenAICompatible(
     signal,
   };
   const vllm = vllmModelSettings(client._piModel);
+  const agy = agyModelSettings(client._piModel);
   const response = vllm ? await postVllm(url, init, vllm, finalAttempt) : await fetchWithProxy(url, init, client.proxyUrl);
   evidence.receivedHttpResponse(response.status);
   if (!response.ok) {
@@ -1559,6 +1581,7 @@ export async function chatCompletion(
   client = withLLMModel(client, model);
   assertModelPolicy(client._piModel);
   const vllm = vllmModelSettings(client._piModel);
+  const agy = agyModelSettings(client._piModel);
   const resolved = {
     temperature: clampTemperatureForModel(
       client.service,
@@ -1623,10 +1646,12 @@ export async function chatCompletion(
         try {
           const args = [client, model, messages, resolved, attemptEvidence, onStreamProgress,
             onTextDelta, bufferedDeadline?.signal ?? deadline?.signal ?? signal, traceHeaders, deadline?.activity] as const;
-          const result = shouldUseNativeCustomTransport(client)
-            ? await chatCompletionViaCustomOpenAICompatible(...args, true,
-              !!vllm && options?.retry !== false && attempt > vllm.maxRetries)
-            : await chatCompletionViaPiAi(...args);
+          const result = agy
+            ? await chatCompletionViaAgy(client, model, messages, onStreamProgress, onTextDelta, bufferedDeadline?.signal ?? deadline?.signal ?? signal, deadline?.activity)
+            : shouldUseNativeCustomTransport(client)
+              ? await chatCompletionViaCustomOpenAICompatible(...args, true,
+                !!vllm && options?.retry !== false && attempt > vllm.maxRetries)
+              : await chatCompletionViaPiAi(...args);
           attemptEvidence.finish('done');
           return result;
         } catch (error) {
@@ -1639,7 +1664,7 @@ export async function chatCompletion(
         }
       },
       {
-        enabled:options?.retry, signal, maxRetries: vllm?.maxRetries,
+        enabled:options?.retry, signal, maxRetries: vllm?.maxRetries ?? agy?.maxRetries,
         // A connected listener can still be waiting for its first text.
         // Partial documents remain the caller's responsibility to continue.
         canReplay:consumer ? error => !publishedText && !(error instanceof PartialResponseError)
@@ -1654,6 +1679,41 @@ export async function chatCompletion(
     // 那会产出写到一半就结束的章节/设定文件。重试由 withTransientLLMRetry
     // 负责（完整重新生成）；重试耗尽后如实抛错。
     throw wrapLLMError(error, errorCtx);
+  }
+}
+
+async function chatCompletionViaAgy(
+  client: LLMClient,
+  model: string,
+  messages: ReadonlyArray<LLMMessage>,
+  onStreamProgress?: OnStreamProgress,
+  onTextDelta?: (text: string) => void,
+  signal?: AbortSignal,
+  onStreamActivity?: () => void,
+): Promise<LLMResponse> {
+  const monitor = createStreamMonitor(onStreamProgress);
+  try {
+    const result = await runAgyStreamChat({
+      model,
+      prompt: formatAgyChatPrompt(messages),
+      settings: agyModelSettings(client._piModel),
+      signal,
+      onActivity: onStreamActivity,
+      onTextDelta: (delta) => {
+        monitor.onChunk(delta);
+        onTextDelta?.(delta);
+      },
+    });
+    return {
+      content: result.content,
+      usage: {
+        promptTokens: result.usage.promptTokens,
+        completionTokens: result.usage.completionTokens,
+        totalTokens: result.usage.totalTokens,
+      },
+    };
+  } finally {
+    monitor.stop();
   }
 }
 

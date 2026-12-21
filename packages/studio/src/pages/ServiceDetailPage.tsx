@@ -50,6 +50,7 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
   const svc = services.find((s) => s.service === serviceId);
   const isCustom = serviceId === "custom" || serviceId.startsWith("custom:");
   const isVllm = serviceId === "vllm";
+  const isAgy = serviceId === "agy";
   const persistedCustomName = serviceId.startsWith("custom:") ? decodeURIComponent(serviceId.slice("custom:".length)) : "";
 
   // -- Local form state --
@@ -60,7 +61,7 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
   const [vllm, setVllm] = useState<VllmForm>({ contextWindow: 32768, maxOutputTokens: 8192, maxRetries: 2, localOnly: true });
   const [temperature, setTemperature] = useState("");
   const [apiFormat, setApiFormat] = useState<LLMApiFormat>("chat");
-  const [stream, setStream] = useState(!isVllm);
+  const [stream, setStream] = useState(!isVllm && !isAgy);
   const [detectedModel, setDetectedModel] = useState<string>("");
   const [detectedConfig, setDetectedConfig] = useState<DetectedConfig | null>(null);
   const [verifiedProbe, setVerifiedProbe] = useState<VerifiedProbe | null>(null);
@@ -145,7 +146,7 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
 
   // -- Derived state --
   const isConnected = Boolean(svc?.connected);
-  const apiKeyOptional = isVllm || Boolean(svc?.apiKeyOptional);
+  const apiKeyOptional = isVllm || isAgy || Boolean(svc?.apiKeyOptional);
   const models = mergeServiceDetailModels(
     configuredModels,
     status.state === "connected" ? status.models : undefined,
@@ -358,7 +359,14 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
           </div>
         )}
 
+        {isAgy && (
+          <div className="rounded-lg border border-border/60 bg-muted/30 p-3 text-xs text-muted-foreground space-y-1">
+            <p className="font-medium text-foreground">{tr("Antigravity CLI (agy) 本地订阅渠道", "Antigravity CLI (agy) local subscription channel")}</p>
+            <p>{tr("直接调用本机已登录的 agy CLI 非交互模式（无需 API Key），消耗你的 Antigravity 账号配额。可在项目设置中为写作/审稿角色分别指定 Neon / Carbon / Hydrogen 等模型。", "Invokes the locally signed-in agy CLI non-interactively (no API key required), using your Antigravity account quota. Configure role models (Neon / Carbon / Hydrogen) in project settings.")}</p>
+          </div>
+        )}
         {/* API Key */}
+        {!isAgy && (
         <Field label={apiKeyOptional ? tr("API Key（可选）", "API key (optional)") : "API Key"}>
           <div className="relative">
             <input
@@ -372,13 +380,14 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
             </button>
           </div>
         </Field>
+        )}
 
         {/* Actions + feedback */}
         <div className="flex items-center gap-2">
           <button onClick={handleTest} disabled={isBusy}
             className="flex items-center gap-1.5 px-3.5 py-2 text-xs rounded-lg border border-border/60 hover:bg-secondary/50 transition-colors disabled:opacity-50">
             {status.state === "testing" && <Loader2 size={12} className="animate-spin" />}
-            {isVllm ? tr("测试对话与工具", "Test chat & tools") : tr("测试连接", "Test connection")}
+            {isVllm || isAgy ? tr("测试对话与工具", "Test chat & tools") : tr("测试连接", "Test connection")}
           </button>
           <button onClick={handleSave} disabled={isBusy}
             className="flex items-center gap-1.5 px-3.5 py-2 text-xs rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-50">
@@ -397,7 +406,7 @@ export function ServiceDetailPage({ serviceId, nav }: { serviceId: string; nav: 
             <span className="text-xs text-emerald-500">
               {saveFeedback ?? (
                 <>
-                  {isVllm ? tr("模型、对话与工具调用通过", "Catalog, chat and tools passed") : tr(`连接成功，${models.length} 个模型`, `Connected, ${models.length} models`)}
+                  {isVllm || isAgy ? tr("模型、对话与工具调用通过", "Catalog, chat and tools passed") : tr(`连接成功，${models.length} 个模型`, `Connected, ${models.length} models`)}
                   {detectedModel
                     ? tr(
                         `，已自动匹配 ${detectedModel}${detectedConfig ? ` / ${detectedConfig.apiFormat === "anthropic" ? "Anthropic Messages" : detectedConfig.apiFormat === "responses" ? "Responses" : "Chat / Completions"} / ${detectedConfig.stream ? "流式" : "非流式"}` : ""}`,

@@ -17,11 +17,15 @@ import {
   PipelineRunner,
   createLLMClient,
   isLocalOnly,
+  probeAgy,
   probeVllm,
+  agySettings,
   vllmBaseUrl,
   vllmSettings,
   withModelPolicy,
+  AgySettingsSchema,
   VllmSettingsSchema,
+  type AgySettings,
   type VllmSettings,
   createLogger,
   computeAnalytics,
@@ -1604,6 +1608,7 @@ const modelListCache = new Map<string, { models: Array<{ id: string; name: strin
 interface ServiceConfigEntry {
   service: string;
   vllm?: VllmSettings;
+  agy?: AgySettings;
   name?: string;
   baseUrl?: string;
   models?: string[];
@@ -1779,6 +1784,7 @@ function normalizeServiceEntry(serviceId: string, value: Record<string, unknown>
     service: serviceId,
     ...(serviceId === "vllm" && value.vllm !== undefined ? { vllm: value.vllm as VllmSettings } : {}),
     ...(serviceId === "vllm" && typeof value.baseUrl === "string" ? { baseUrl: value.baseUrl } : {}),
+    ...(serviceId === "agy" && value.agy !== undefined ? { agy: value.agy as AgySettings } : {}),
     ...(Array.isArray(value.models) ? { models: normalizeServiceModelIds(value.models) } : {}),
     ...(typeof value.temperature === "number" ? { temperature: value.temperature } : {}),
     ...(isLLMApiFormat(value.apiFormat) ? { apiFormat: value.apiFormat } : {}),
@@ -1802,6 +1808,7 @@ function normalizeServiceConfig(raw: unknown): ServiceConfigEntry[] {
       .map((entry) => ({
         service: typeof entry.service === "string" && entry.service.length > 0 ? entry.service : "custom",
         ...(entry.service === "vllm" && entry.vllm !== undefined ? { vllm: entry.vllm as VllmSettings } : {}),
+        ...(entry.service === "agy" && entry.agy !== undefined ? { agy: entry.agy as AgySettings } : {}),
         ...(typeof entry.name === "string" && entry.name.length > 0 ? { name: entry.name } : {}),
         ...(typeof entry.baseUrl === "string" && entry.baseUrl.length > 0 ? { baseUrl: entry.baseUrl } : {}),
         ...(Array.isArray(entry.models) ? { models: normalizeServiceModelIds(entry.models) } : {}),
@@ -1831,6 +1838,9 @@ function mergeServiceConfig(existing: ServiceConfigEntry[], updates: ServiceConf
       ...(update.vllm ? { vllm: {
         ...previous?.vllm, ...update.vllm,
         ...(update.vllm.fallbackModel === null ? { fallbackModel: undefined } : {}),
+      } } : {}),
+      ...(update.agy ? { agy: {
+        ...previous?.agy, ...update.agy,
       } } : {}),
       ...(update.models === undefined && previous?.models ? { models: previous.models } : {}),
     });
@@ -1898,7 +1908,7 @@ function syncTopLevelLlmMirror(llm: Record<string, unknown>): void {
   if (selectedEntry.temperature !== undefined) llm.temperature = selectedEntry.temperature;
   if (selectedEntry.apiFormat !== undefined) llm.apiFormat = selectedEntry.apiFormat;
   if (selectedEntry.stream !== undefined) llm.stream = selectedEntry.stream;
-  if (selectedService === "vllm") {
+  if (selectedService === "vllm" || selectedService === "agy") {
     llm.apiFormat = "chat";
     llm.stream = false;
   }
@@ -2338,6 +2348,7 @@ async function probeServiceCapabilities(args: {
   preferredStream?: boolean;
   preferredModel?: string;
   vllm?: VllmSettings;
+  agy?: AgySettings;
   proxyUrl?: string;
   language?: StudioLanguage;
 }): Promise<ServiceProbeResult> {
@@ -2355,6 +2366,14 @@ async function probeServiceCapabilities(args: {
     }
     const result = await probeVllm({
       baseUrl: args.baseUrl, apiKey: args.apiKey, model: args.preferredModel, settings: settings.data,
+    });
+    return { ...result, apiFormat: "chat", stream: false, baseUrl: args.baseUrl, modelsSource: "api" };
+  }
+  if (args.service === "agy") {
+    const settings = AgySettingsSchema.safeParse(args.agy ?? agySettings({ services }));
+    if (!settings.success) return { ok: false, models: [], error: settings.error.issues[0]?.message };
+    const result = await probeAgy({
+      model: args.preferredModel, settings: settings.data,
     });
     return { ...result, apiFormat: "chat", stream: false, baseUrl: args.baseUrl, modelsSource: "api" };
   }
@@ -3764,6 +3783,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
     const llm = (config.llm as Record<string, unknown> | undefined) ?? {};
     const existingServices = normalizeServiceConfig(llm.services);
     if (service === "vllm" && llm.service === "vllm") return c.json({ error: "请先切换默认服务再删除 vLLM" }, 400);
+    if (service === "agy" && llm.service === "agy") return c.json({ error: "请先切换默认服务再删除 agy" }, 400);
     const nextServices = existingServices.filter((entry) => serviceConfigKey(entry) !== service);
 
     if (!config.llm) config.llm = {};
@@ -3784,9 +3804,10 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
 
   app.post("/api/v1/services/:service/test", async (c) => {
     const service = c.req.param("service");
-    const { apiKey, baseUrl, apiFormat, stream, preferredModel, vllm } = await c.req.json<{
+    const { apiKey, baseUrl, apiFormat, stream, preferredModel, vllm, agy } = await c.req.json<{
       apiKey: string;
       vllm?: VllmSettings;
+      agy?: AgySettings;
       baseUrl?: string;
       apiFormat?: LLMApiFormat;
       stream?: boolean;
@@ -3823,6 +3844,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       baseUrl: resolvedBaseUrl,
       preferredModel: preferredModel?.trim() || undefined,
       vllm,
+      agy,
       preferredApiFormat: apiFormat,
       preferredStream: stream,
       proxyUrl: typeof llm.proxyUrl === "string" ? llm.proxyUrl : undefined,
@@ -4026,6 +4048,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       apiKey,
       isCustomServiceId(service) || service === "vllm" ? resolvedBaseUrl : undefined,
       configuredEntry?.vllm,
+      configuredEntry?.agy,
     );
     const liveModels = filterTextChatModels(enriched).map((m) => ({
       id: m.id,
@@ -4969,8 +4992,8 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         }
       }
 
-      if (!resolvedModel && config.llm.service === "vllm") {
-        // An unavailable local model is an error, not permission to try a cloud secret.
+      if (!resolvedModel && (config.llm.service === "vllm" || config.llm.service === "agy")) {
+        // An unavailable local/subscription model is an error, not permission to try a cloud secret.
         resolvedModel = client._piModel;
         resolvedApiKey = client._apiKey;
       }
@@ -5064,7 +5087,9 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
         model: reqModel ?? config.llm.model,
         currentConfig: pipelineClient.service === "vllm"
           ? { ...config, modelOverrides: vllmSettings(config.llm).modelOverrides }
-          : config,
+          : pipelineClient.service === "agy"
+            ? { ...config, modelOverrides: agySettings(config.llm).modelOverrides }
+            : config,
         sessionIdForSSE: bookSession.sessionId,
         bookIdForSettings: activeBookId ?? undefined,
         ...(confirmedTaskId ? { executionIdForSSE: confirmedTaskId } : {}),
@@ -5812,6 +5837,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   app.get("/api/v1/project/model-overrides", async (c) => {
     const raw = JSON.parse(await readFile(join(root, "inkos.json"), "utf-8"));
     if (raw.llm?.service === "vllm") return c.json({ overrides: vllmSettings(raw.llm).modelOverrides });
+    if (raw.llm?.service === "agy") return c.json({ overrides: agySettings(raw.llm).modelOverrides });
     return c.json({ overrides: raw.modelOverrides ?? {} });
   });
 
@@ -5826,6 +5852,12 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       const checked = VllmSettingsSchema.safeParse({ ...entry.vllm, modelOverrides: overrides });
       if (!checked.success) return c.json({ error: "vLLM 角色只能指定当前端点的模型名" }, 400);
       entry.vllm = checked.data;
+    } else if (raw.llm?.service === "agy") {
+      const entry = (raw.llm.services as ServiceConfigEntry[] | undefined)?.find(s => s.service === "agy");
+      if (!entry) return c.json({ error: "Please configure agy first" }, 400);
+      const checked = AgySettingsSchema.safeParse({ ...entry.agy, modelOverrides: overrides });
+      if (!checked.success) return c.json({ error: "agy 角色只能指定 agy 模型名" }, 400);
+      entry.agy = checked.data;
     } else raw.modelOverrides = overrides;
     const { writeFile: writeFileFs } = await import("node:fs/promises");
     await writeFileFs(configPath, JSON.stringify(raw, null, 2), "utf-8");

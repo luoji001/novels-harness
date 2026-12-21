@@ -78,6 +78,17 @@ export async function verifyService(
       tools: { ok: check.tools, error: check.error },
     };
   }
+  if (service === "agy") {
+    const { probeAgy } = await import("../agy-probe.js");
+    const provider = getEndpoint(service)!;
+    const check = await probeAgy({ model: opts?.checkModel });
+    return {
+      recommendedTransport: provider.transportDefaults,
+      probe: { ok: !!check.selectedModel, models: check.models.length, error: check.error },
+      chat: { ok: check.chat, error: check.chat ? undefined : check.error },
+      tools: { ok: check.tools, error: check.error },
+    };
+  }
   const probeResult = await probe(service, apiKey, opts?.baseUrl, opts?.proxyUrl);
 
   const provider = getEndpoint(service);

@@ -10,6 +10,7 @@ import { toPiApi, type LLMApiFormat } from "./api-format.js";
 import { createLLMClient } from "./provider.js";
 import { LLMConfigSchema, type LLMServiceEntry } from "../models/project.js";
 import { vllmBaseUrl } from "./vllm.js";
+import { AGY } from "./providers/endpoints/agy.js";
 
 export interface ResolvedModel {
   model: Model<Api>;
@@ -43,6 +44,13 @@ export async function resolveServiceModel(
       services: entry ? [entry] : [],
     }));
     return { model: client._piModel!, apiKey };
+  }
+  if (service === "agy") {
+    const client = createLLMClient(LLMConfigSchema.parse({
+      service, baseUrl: AGY.baseUrl, apiKey: "", model: modelId, provider: "openai", stream: false,
+      services: entry ? [entry] : [],
+    }));
+    return { model: client._piModel!, apiKey: "" };
   }
   // Determine pi-ai provider
   const baseService = service.startsWith("custom:") ? "custom" : service;

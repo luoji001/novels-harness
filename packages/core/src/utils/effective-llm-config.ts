@@ -2,6 +2,8 @@ import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { LLMServiceEntrySchema, ProjectConfigSchema, type LLMConfig, type LLMServiceEntry, type ProjectConfig } from "../models/project.js";
 import { vllmBaseUrl, vllmSettings } from "../llm/vllm.js";
+import { AGY_DEFAULT_MODEL, agySettings } from "../llm/agy.js";
+import { AGY } from "../llm/providers/endpoints/agy.js";
 import { loadSecrets } from "../llm/secrets.js";
 import { getEndpoint } from "../llm/providers/index.js";
 import { guessServiceFromBaseUrl, resolveServicePreset, resolveServiceProviderFamily } from "../llm/service-presets.js";
@@ -127,6 +129,33 @@ export async function resolveEffectiveLLMConfig(
     diagnostics.serviceSource = cli?.service ? "cli" : activeService === "vllm" ? "project" : "env";
     diagnostics.modelSource = cli?.model ? "cli" : "project";
     diagnostics.apiKeySource = envKey ? cli?.apiKeyEnv ? "cli" : "env" : secret ? "studio-secret" : "default";
+    if (env.INKOS_DEFAULT_LANGUAGE && input.consumer !== "studio") config.language = env.INKOS_DEFAULT_LANGUAGE;
+  } else if (requested === "agy") {
+    // Dedicated local Antigravity CLI subscription channel: never inherit another
+    // provider's endpoint, headers, proxy, cloud model overrides, or API keys.
+    const entry = services.find((service) => service.service === "agy");
+    const settings = agySettings({ services });
+    const savedModel = activeService === "agy" ? stringValue(llm.defaultModel) ?? stringValue(llm.model) : undefined;
+    const model = cli?.model ?? (savedModel && (!entry?.models?.length || entry.models.includes(savedModel))
+      ? savedModel : entry?.models?.[0] ?? AGY_DEFAULT_MODEL);
+    Object.assign(llm, {
+      service: "agy",
+      provider: "openai",
+      baseUrl: AGY.baseUrl,
+      model,
+      defaultModel: model,
+      configSource: "studio",
+      apiFormat: "chat",
+      stream: false,
+      apiKey: "",
+      temperature: entry?.temperature,
+      thinkingBudget: 0,
+    });
+    for (const key of ["headers", "proxyUrl", "extra"]) delete llm[key];
+    config.modelOverrides = settings.modelOverrides;
+    diagnostics.serviceSource = cli?.service ? "cli" : activeService === "agy" ? "project" : "env";
+    diagnostics.modelSource = cli?.model ? "cli" : "project";
+    diagnostics.apiKeySource = "default";
     if (env.INKOS_DEFAULT_LANGUAGE && input.consumer !== "studio") config.language = env.INKOS_DEFAULT_LANGUAGE;
   } else if (configMode === "studio-project") {
     warnIfStudioIgnoresEnv(input.envLayers, diagnostics);
@@ -490,6 +519,7 @@ const SERVICES_WITH_DYNAMIC_MODELS: ReadonlySet<string> = new Set([
   "ollama",
   "lmstudio",
   "vllm",
+  "agy",
   "openrouter",
   "newapi",
   "kkaiapi",

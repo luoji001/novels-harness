@@ -25,6 +25,7 @@ import {
 } from "../llm/agent-trajectory.js";
 import { fetchWithProxy } from "../utils/proxy-fetch.js";
 import { assertModelPolicy, postVllm, vllmModelSettings } from "../llm/vllm.js";
+import { agyModelSettings, executeAgyPiTurn } from "../llm/agy.js";
 import { applyModelRequestCapabilities } from "../llm/model-request-capabilities.js";
 
 type ResultStreamOptions = SimpleStreamOptions & {toolChoice?:unknown; requireToolAfterTruncation?:boolean; recoverCoordinatorLimit?:boolean;recoverOutputLimit?:boolean};
@@ -71,6 +72,9 @@ export function guardedPiStream<TApi extends Api>(
   deadlineOptions?: StreamDeadlineOptions,
 ): AssistantMessageEventStream {
   assertModelPolicy(model);
+  if (model.provider === "agy") {
+    return guardedPiAgy(model, context, options, emptyRetries);
+  }
   if (model.provider === "vllm" && model.api === "openai-completions") {
     return guardedPiNonStreaming(model, context, options, undefined, emptyRetries);
   }
@@ -145,6 +149,9 @@ export function guardedPiNonStreaming<TApi extends Api>(
   proxyUrl?: string,
   emptyRetries = 1,
 ): AssistantMessageEventStream {
+  if (model.provider === "agy") {
+    return guardedPiAgy(model, context, options, emptyRetries);
+  }
   if (model.api !== "openai-completions") return guardedPiStream(model, context, options,emptyRetries);
   assertModelPolicy(model);
   const vllm = vllmModelSettings(model);
@@ -244,6 +251,71 @@ export function guardedPiNonStreaming<TApi extends Api>(
     reason==="missing_tool" ? requiredToolRetryContext(context,options?.toolChoice) : context,
     reason==="increase_output_budget"?{...options,maxTokens:budget!.next}:reason==="length_without_tool"?{...options,requireToolAfterTruncation:false}:options, proxyUrl, emptyRetries-1) : undefined,
     options?.toolChoice,context.tools,()=>canRecoverTruncation&&!options?.signal?.aborted,budget);
+}
+
+function guardedPiAgy<TApi extends Api>(
+  model: Model<TApi>,
+  context: Context,
+  options?: ResultStreamOptions,
+  emptyRetries = 1,
+): AssistantMessageEventStream {
+  assertModelPolicy(model);
+  const agy = agyModelSettings(model);
+  const reservedOutputTokens = Number.isFinite(options?.maxTokens)
+    ? options!.maxTokens!
+    : Number.isFinite(model.maxTokens)
+      ? model.maxTokens
+      : 4096;
+  const inputTokens = estimatePiContextTokens(context);
+  const budget = retryOutputBudget(model, inputTokens, reservedOutputTokens, options);
+  assertWithinContextWindow({
+    piModel: model,
+    model: model.id,
+    estimatedInputTokens: inputTokens,
+    reservedOutputTokens,
+  });
+  const eventStream = createAssistantMessageEventStream();
+  const output = emptyAssistantMessage(model);
+  const modelCall = beginAgentModelCall();
+  void (async () => {
+    try {
+      recordExecutionEvidence("model-call-started", { trace: modelCall, model: model.id, context, maxTokens: reservedOutputTokens });
+      await withTransientLLMRetry(async () => {
+        output.content = [];
+        output.stopReason = "stop";
+        output.errorMessage = undefined;
+        await executeAgyPiTurn(model, context, output, {
+          toolChoice: options?.toolChoice,
+          signal: options?.signal,
+        });
+      }, { signal: options?.signal, maxRetries: agy?.maxRetries ?? 1 });
+      emitCompletedMessage(eventStream, output);
+    } catch (error) {
+      output.stopReason = options?.signal?.aborted ? "aborted" : "error";
+      output.errorMessage = error instanceof Error ? error.message : String(error);
+      eventStream.push({ type: "error", reason: output.stopReason, error: output });
+      eventStream.end();
+    }
+  })();
+  return observeModelStream(
+    model,
+    modelCall?.modelCallId,
+    eventStream,
+    emptyRetries > 0 && !options?.signal?.aborted
+      ? (reason) => guardedPiAgy(
+          model,
+          reason === "missing_tool" ? requiredToolRetryContext(context, options?.toolChoice) : context,
+          reason === "increase_output_budget" ? { ...options, maxTokens: budget!.next }
+            : reason === "length_without_tool" ? { ...options, requireToolAfterTruncation: false }
+              : options,
+          emptyRetries - 1,
+        )
+      : undefined,
+    options?.toolChoice,
+    context.tools,
+    () => false,
+    budget,
+  );
 }
 
 const discardedToolOutputs = new WeakSet<AssistantMessage>();

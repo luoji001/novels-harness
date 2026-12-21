@@ -397,6 +397,9 @@ export class PipelineRunner {
     if (this.config.client.service === "vllm" && (override.baseUrl || override.provider || override.apiKeyEnv)) {
       throw new Error("vLLM role overrides can change only the model on the selected endpoint");
     }
+    if (this.config.client.service === "agy" && (override.baseUrl || override.provider || override.apiKeyEnv)) {
+      throw new Error("agy role overrides can change only the agy model slug");
+    }
     // Full override — needs its own client if baseUrl differs
     if (!override.baseUrl) {
       return { model: override.model, client: withLLMModel(this.config.client, override.model) };

@@ -4,14 +4,52 @@
   "language": "zh",
   "llm": {
     "provider": "openai",
-    "service": "google",
+    "service": "agy",
     "configSource": "studio",
-    "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
-    "model": "gemini-2.5-pro",
-    "defaultModel": "gemini-2.5-pro",
+    "baseUrl": "http://127.0.0.1/agy-cli",
+    "model": "gemini-4-neon-medium",
+    "defaultModel": "gemini-4-neon-medium",
     "apiFormat": "chat",
-    "stream": true,
+    "stream": false,
     "services": [
+      {
+        "service": "agy",
+        "name": "Antigravity CLI (agy)",
+        "baseUrl": "http://127.0.0.1/agy-cli",
+        "models": [
+          "gemini-4-neon-xhigh",
+          "gemini-4-neon-high",
+          "gemini-4-neon-medium",
+          "gemini-4-neon-low",
+          "gemini-4-carbon-high",
+          "gemini-4-carbon-medium",
+          "gemini-4-carbon-low",
+          "gemini-4-hydrogen-high",
+          "gemini-4-hydrogen-medium",
+          "gemini-4-hydrogen-low",
+          "gemini-helium-medium",
+          "claude-opus-5-5-medium",
+          "claude-sonnet-5-5-medium"
+        ],
+        "apiFormat": "chat",
+        "stream": false,
+        "agy": {
+          "command": "agy",
+          "timeoutMs": 300000,
+          "maxRetries": 1,
+          "modelOverrides": {
+            "architect": "gemini-4-neon-medium",
+            "planner": "gemini-4-neon-medium",
+            "writer": "gemini-4-neon-medium",
+            "reviser": "gemini-4-neon-medium",
+            "composer": "gemini-4-hydrogen-medium",
+            "auditor": "gemini-4-hydrogen-medium",
+            "state-validator": "gemini-4-hydrogen-medium",
+            "stateValidator": "gemini-4-hydrogen-medium",
+            "radar": "gemini-4-hydrogen-medium"
+          }
+        }
+      },
       {
         "service": "google",
         "name": "Google Gemini",

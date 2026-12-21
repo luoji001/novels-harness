@@ -78,6 +78,7 @@ import { recordExecutionEvidence, withExecutionEvidence } from "../harness/execu
 import { opaqueConversationId, runWithAgentTrajectory } from "../llm/agent-trajectory.js";
 import { guardedPiNonStreaming, guardedPiStream } from "./pi-stream.js";
 import { vllmModelSettings, withModelPolicy } from "../llm/vllm.js";
+import { agyModelSettings } from "../llm/agy.js";
 import { splitTextByEstimatedTokens } from "../llm/semantic-input.js";
 import { estimateTextTokens } from "../llm/provider.js";
 import { recoverInterruptedActionResults } from "./interrupted-request.js";
@@ -328,6 +329,7 @@ function agentModelIdentity(model: Model<Api>): string {
     model.baseUrl ?? "",
     model.id,
     JSON.stringify(vllmModelSettings(model)),
+    JSON.stringify(agyModelSettings(model)),
   ].join("::");
 }
 
@@ -1289,6 +1291,7 @@ async function runAgentSessionUnlocked(
       },
       getApiKey: (provider: string) => {
         if (provider === "vllm") return config.apiKey ?? "";
+        if (provider === "agy") return "";
         if (config.apiKey) return config.apiKey;
         return getEnvApiKey(provider);
       },
@@ -1440,6 +1443,7 @@ async function runAgentSessionUnlocked(
   };
   const requestClient = {
     ...(model.provider === "vllm" ? { service: "vllm" } : {}),
+    ...(model.provider === "agy" ? { service: "agy" } : {}),
     provider: model.api === 'anthropic-messages' ? 'anthropic' as const : 'openai' as const,
     apiFormat: model.api === 'anthropic-messages' ? 'anthropic' as const : model.api === 'openai-responses' ? 'responses' as const : 'chat' as const,
     stream: config.stream ?? true, proxyUrl: config.proxyUrl, _piModel: model, _apiKey: config.apiKey ?? getEnvApiKey(model.provider),

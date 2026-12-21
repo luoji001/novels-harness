@@ -3,7 +3,7 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { findProjectRoot, loadConfig, log, logError, GLOBAL_CONFIG_DIR, GLOBAL_ENV_PATH, parseLLMOverridesFromArgv } from "../utils.js";
 import {
-  commitAtomicFileSet, listModelsForService, probeVllm, ProjectConfigSchema, resolveServicePreset,
+  agySettings, commitAtomicFileSet, listModelsForService, probeAgy, probeVllm, ProjectConfigSchema, resolveServicePreset,
   vllmBaseUrl, vllmSettings, type ProjectConfig,
 } from "@actalk/inkos-core";
 import { formatListModelsEmpty, formatListModelsHeader, resolveCliLanguage } from "../localization.js";
@@ -29,6 +29,23 @@ configCommand
   });
 
 configCommand
+  .command("test-agy")
+  .description("Check local Antigravity CLI (agy) models, chat and structured tool calls without switching services")
+  .action(async () => {
+    try {
+      const { llm } = await loadConfig({ cli: { service: "agy" } });
+      const result = await probeAgy({
+        model: llm.model, settings: agySettings(llm),
+      });
+      log(JSON.stringify(result, null, 2));
+      if (!result.ok) process.exitCode = 1;
+    } catch (error) {
+      logError(String(error));
+      process.exitCode = 1;
+    }
+  });
+
+configCommand
   .command("use-service <service> [model]")
   .description("Switch the project default to a configured service without making a model request")
   .action(async (service: string, model?: string) => {
@@ -40,15 +57,16 @@ configCommand
       const preset = resolveServicePreset(service);
       if (!entry || !preset || service === "custom") throw new Error(`Unknown or unconfigured service: ${service}`);
       const selected = model ?? (llm.service === service ? llm.defaultModel ?? llm.model : entry.models?.[0]);
-      if (!selected || !entry.models?.includes(selected)) throw new Error("Choose a model from the service's saved model list");
+      if (!selected || (service !== "agy" && !entry.models?.includes(selected))) throw new Error("Choose a model from the service's saved model list");
       const baseUrl = service === "vllm" ? vllmBaseUrl(entry.baseUrl, vllmSettings(llm).localOnly)
-        : entry.baseUrl ?? preset.baseUrl;
+        : service === "agy" ? preset.baseUrl
+          : entry.baseUrl ?? preset.baseUrl;
       if (llm.apiKey && llm.service !== service) throw new Error("Move the inline key to the service secret store before switching services");
       Object.assign(llm, {
         service, configSource: "studio", provider: preset.providerFamily, baseUrl,
         model: selected, defaultModel: selected, temperature: entry.temperature,
         apiFormat: entry.apiFormat ?? (preset.api === "anthropic-messages" ? "anthropic" : preset.api === "openai-responses" ? "responses" : "chat"),
-        stream: entry.stream ?? service !== "vllm",
+        stream: entry.stream ?? (service !== "vllm" && service !== "agy"),
       });
       ProjectConfigSchema.parse(raw);
       await commitAtomicFileSet({ rootDir: root, writes: [{ relativePath: "inkos.json", content: `${JSON.stringify(raw, null, 2)}\n` }] });
@@ -216,12 +234,21 @@ const ENV_VAR_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 function roleTarget(config: ProjectConfig) {
   const service = parseLLMOverridesFromArgv(process.argv.slice(2)).service ?? config.llm.service;
-  if (service !== "vllm") return config;
-  const entry = config.llm.services?.find(s => s.service === "vllm");
-  if (!entry) throw new Error("Configure vllm in llm.services first");
-  entry.vllm ??= vllmSettings(config.llm);
-  entry.vllm.modelOverrides ??= {};
-  return entry.vllm;
+  if (service === "vllm") {
+    const entry = config.llm.services?.find(s => s.service === "vllm");
+    if (!entry) throw new Error("Configure vllm in llm.services first");
+    entry.vllm ??= vllmSettings(config.llm);
+    entry.vllm.modelOverrides ??= {};
+    return entry.vllm;
+  }
+  if (service === "agy") {
+    const entry = config.llm.services?.find(s => s.service === "agy");
+    if (!entry) throw new Error("Configure agy in llm.services first");
+    entry.agy ??= agySettings(config.llm);
+    entry.agy.modelOverrides ??= {};
+    return entry.agy;
+  }
+  return config;
 }
 
 function validateApiKeyEnvName(value: string): string | undefined {
@@ -267,7 +294,7 @@ configCommand
 
       const hasProviderOpts = opts.baseUrl || opts.provider || opts.apiKeyEnv || opts.stream === false;
       if (hasProviderOpts) {
-        if (target !== config) throw new Error("vLLM roles use the dedicated endpoint; supply only the model name");
+        if (target !== config) throw new Error("vLLM/agy roles use the dedicated endpoint; supply only the model name");
         const override: Record<string, unknown> = { model };
         if (opts.baseUrl) override.baseUrl = opts.baseUrl;
         if (opts.provider) override.provider = opts.provider;
@@ -364,10 +391,16 @@ configCommand
   .option("--base-url <url>", "Live /models probe baseUrl (for custom/newapi)")
   .option("--json", "Output as JSON")
   .action(async (service: string, opts: { apiKey?: string; baseUrl?: string; json?: boolean }) => {
-    const local = service === "vllm" ? (await loadConfig({ cli: { service } })).llm : undefined;
+    const local = service === "vllm" || service === "agy" ? (await loadConfig({ cli: { service } })).llm : undefined;
     const apiKey = opts.apiKey ?? (local ? local.apiKey : process.env.INKOS_LLM_API_KEY);
     const language = resolveCliLanguage();
-    const models = await listModelsForService(service, apiKey, opts.baseUrl ?? local?.baseUrl, local && vllmSettings(local));
+    const models = await listModelsForService(
+      service,
+      apiKey,
+      opts.baseUrl ?? local?.baseUrl,
+      service === "vllm" && local ? vllmSettings(local) : undefined,
+      service === "agy" && local ? agySettings(local) : undefined,
+    );
     if (models.length === 0) {
       logError(formatListModelsEmpty(language, service));
       process.exit(1);

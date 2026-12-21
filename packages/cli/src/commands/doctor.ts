@@ -2,7 +2,7 @@ import { Command } from "commander";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findProjectRoot, log, logError, GLOBAL_ENV_PATH } from "../utils.js";
-import { fetchWithProxy, LLMConfigurationError, probeVllm, vllmSettings } from "@actalk/inkos-core";
+import { agySettings, fetchWithProxy, LLMConfigurationError, probeAgy, probeVllm, vllmSettings } from "@actalk/inkos-core";
 import {
   ensureNodeRuntimePinFiles,
   evaluateNodeRuntimeSupport,
@@ -260,6 +260,11 @@ export const doctorCommand = new Command("doctor")
           baseUrl: llmConfig.baseUrl, apiKey: llmConfig.apiKey, model: llmConfig.model, settings: vllmSettings(llmConfig),
         });
         checks.push({ name: "vLLM Connectivity", ok: check.ok, detail: check.error ?? `${llmConfig.model}: models, chat, tool_calls OK` });
+      } else if (llmConfig.service === "agy") {
+        const check = await probeAgy({
+          model: llmConfig.model, settings: agySettings(llmConfig),
+        });
+        checks.push({ name: "agy CLI Connectivity", ok: check.ok, detail: check.error ?? `${llmConfig.model}: models, chat, tool_calls OK` });
       } else {
         checks.push({
           name: "LLM Config",

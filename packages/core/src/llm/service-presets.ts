@@ -1,7 +1,8 @@
 import { getAllEndpoints, getEndpoint } from "./providers/index.js";
 import { probeModelsFromUpstream } from "./providers/probe.js";
 import { isApiKeyOptionalForEndpoint } from "../utils/llm-endpoint-auth.js";
-import type { VllmSettings } from "../models/project.js";
+import type { AgySettings, VllmSettings } from "../models/project.js";
+import { listAgyModels } from "./agy.js";
 
 export interface ServicePreset {
   readonly providerFamily: "openai" | "anthropic";
@@ -45,6 +46,7 @@ export function resolveServicePiProvider(service: string): string | undefined {
   if (endpoint.id === "githubCopilot") return "githubCopilot";
   if (endpoint.id === "ollama") return "ollama";
   if (endpoint.id === "vllm") return "vllm";
+  if (endpoint.id === "agy") return "agy";
   return endpoint.api === "anthropic-messages" ? "anthropic" : "openai";
 }
 
@@ -68,8 +70,8 @@ export function getWritingTemperature(service: string): number {
 export function guessServiceFromBaseUrl(baseUrl: string): string {
   for (const endpoint of getAllEndpoints()) {
     if (endpoint.id === "custom" || !endpoint.baseUrl) continue;
-    // A loopback hostname alone does not identify a vLLM deployment.
-    if (endpoint.id === "vllm") continue;
+    // A loopback hostname alone does not identify a vLLM or agy deployment.
+    if (endpoint.id === "vllm" || endpoint.id === "agy") continue;
     try {
       if (baseUrl.includes(new URL(endpoint.baseUrl).hostname)) return endpoint.id;
     } catch {
@@ -106,10 +108,27 @@ export async function listModelsForService(
   apiKey?: string,
   liveBaseUrl?: string,
   vllm?: VllmSettings,
+  agy?: AgySettings,
 ): Promise<ReadonlyArray<ModelInfo>> {
   const endpoint = getEndpoint(service);
   if (!endpoint) return [];
   const byId = new Map<string, ModelInfo>();
+  if (service === "agy") {
+    try {
+      const probed = await listAgyModels(agy?.command);
+      for (const model of probed) {
+        const known = endpoint.models.find((m) => m.id.toLowerCase() === model.id.toLowerCase());
+        byId.set(model.id, known ? toModelInfo(known) : { id: model.id, name: model.name, contextWindow: model.contextWindow });
+      }
+    } catch {
+      // Fall back to the static catalog when `agy` is unavailable or unauthenticated.
+    }
+    for (const model of endpoint.models) {
+      if (model.enabled === false || byId.has(model.id)) continue;
+      byId.set(model.id, toModelInfo(model));
+    }
+    return [...byId.values()];
+  }
   const probeBaseUrl = liveBaseUrl || endpoint.modelsBaseUrl || endpoint.baseUrl;
   const providerFamily = endpoint.api === "anthropic-messages" ? "anthropic" : "openai";
   const canProbeWithoutApiKey = isApiKeyOptionalForEndpoint({ provider: providerFamily, baseUrl: probeBaseUrl });
@@ -138,7 +157,11 @@ export async function listServicesWithModelCount(): Promise<ReadonlyArray<{ serv
     result.push({
       service: endpoint.id,
       label: endpoint.label,
-      modelCount: endpoint.id === "custom" || endpoint.id === "vllm" ? 0 : (await listModelsForService(endpoint.id)).length,
+      modelCount: endpoint.id === "custom" || endpoint.id === "vllm"
+        ? 0
+        : endpoint.id === "agy"
+          ? endpoint.models.filter((model) => model.enabled !== false).length
+          : (await listModelsForService(endpoint.id)).length,
     });
   }
   return result;

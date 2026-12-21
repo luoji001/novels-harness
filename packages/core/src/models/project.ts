@@ -15,6 +15,14 @@ export const VllmSettingsSchema = z.object({
 });
 export type VllmSettings = z.infer<typeof VllmSettingsSchema>;
 
+export const AgySettingsSchema = z.object({
+  command: z.string().trim().min(1).default("agy"),
+  timeoutMs: z.number().int().min(10_000).max(1_800_000).default(300_000),
+  maxRetries: z.number().int().min(0).max(3).default(1),
+  modelOverrides: z.record(z.string().min(1), z.string().trim().min(1)).default({}),
+}).strict();
+export type AgySettings = z.infer<typeof AgySettingsSchema>;
+
 export const LLMServiceEntrySchema = z.object({
   service: z.string().min(1),
   name: z.string().min(1).optional(),
@@ -24,8 +32,11 @@ export const LLMServiceEntrySchema = z.object({
   apiFormat: z.enum(LLM_API_FORMATS).optional(),
   stream: z.boolean().optional(),
   vllm: VllmSettingsSchema.optional(),
+  agy: AgySettingsSchema.optional(),
 }).strict().refine(entry => entry.service === "vllm" || !entry.vllm, {
   message: "vllm settings are scoped to the vllm service",
+}).refine(entry => entry.service === "agy" || !entry.agy, {
+  message: "agy settings are scoped to the agy service",
 });
 export type LLMServiceEntry = z.infer<typeof LLMServiceEntrySchema>;
 
