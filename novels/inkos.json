@@ -1,0 +1,55 @@
+{
+  "name": "novels",
+  "version": "0.1.0",
+  "language": "zh",
+  "llm": {
+    "provider": "openai",
+    "service": "google",
+    "configSource": "studio",
+    "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+    "model": "gemini-2.5-pro",
+    "defaultModel": "gemini-2.5-pro",
+    "apiFormat": "chat",
+    "stream": true,
+    "services": [
+      {
+        "service": "google",
+        "name": "Google Gemini",
+        "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+        "models": [
+          "gemini-2.5-pro",
+          "gemini-2.5-flash",
+          "gemini-2.5-flash-lite",
+          "gemini-3.1-pro-preview",
+          "gemini-3-flash-preview",
+          "gemini-3.1-flash-lite-preview"
+        ],
+        "temperature": 1,
+        "stream": true
+      }
+    ]
+  },
+  "modelOverrides": {
+    "architect": "gemini-2.5-pro",
+    "planner": "gemini-2.5-pro",
+    "writer": "gemini-2.5-pro",
+    "reviser": "gemini-2.5-pro",
+    "composer": "gemini-2.5-flash",
+    "auditor": "gemini-2.5-flash",
+    "state-validator": "gemini-2.5-flash",
+    "stateValidator": "gemini-2.5-flash",
+    "radar": "gemini-2.5-flash"
+  },
+  "notify": [],
+  "daemon": {
+    "schedule": {
+      "radarCron": "0 */6 * * *",
+      "writeCron": "*/15 * * * *"
+    },
+    "maxConcurrentBooks": 2,
+    "chaptersPerCycle": 1,
+    "retryDelayMs": 30000,
+    "cooldownAfterChapterMs": 10000,
+    "maxChaptersPerDay": 20
+  }
+}

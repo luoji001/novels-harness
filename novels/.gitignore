@@ -1,0 +1,8 @@
+.env
+.inkos/
+works/
+radar/
+inkos.log
+inkos.pid
+node_modules/
+.DS_Store

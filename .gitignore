@@ -34,4 +34,5 @@ dramas/
 storyboards/
 translations/
 inkos.json
+!novels/inkos.json
 CLAUDE.md
