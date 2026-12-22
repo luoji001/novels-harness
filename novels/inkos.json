@@ -35,11 +35,11 @@
         "stream": false,
         "agy": {
           "command": "agy",
-          "timeoutMs": 300000,
+          "timeoutMs": 600000,
           "maxRetries": 1,
           "modelOverrides": {
-            "architect": "gemini-4-neon-medium",
-            "planner": "gemini-4-neon-medium",
+            "architect": "gemini-4-neon-xhigh",
+            "planner": "gemini-4-neon-high",
             "writer": "gemini-4-neon-medium",
             "reviser": "gemini-4-neon-medium",
             "composer": "gemini-4-hydrogen-medium",

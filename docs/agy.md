@@ -43,7 +43,9 @@ node ../packages/cli/dist/index.js config use-service vllm local-8b
 
 | 角色 | 默认模型 |
 |---|---|
-| `architect` / `planner` / `writer` / `reviser` | `gemini-4-neon-medium` |
+| `architect` | `gemini-4-neon-xhigh` |
+| `planner` | `gemini-4-neon-high` |
+| `writer` / `reviser` | `gemini-4-neon-medium` |
 | `composer` / `auditor` / `state-validator` / `radar` | `gemini-4-hydrogen-medium` |
 
 > 注意：`agy` 渠道会消耗你本机 Antigravity 账号的订阅配额（个人 Google AI Pro 为 5 小时 / 每周刷新，可用 `agy usage` 查看余量）。
