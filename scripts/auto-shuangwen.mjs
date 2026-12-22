@@ -11,8 +11,10 @@
  */
 
 import { spawn } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseEnv } from "node:util";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..");
@@ -127,6 +129,15 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+function loadPublisherEnv(dir) {
+  const envPath = join(dir, ".env");
+  if (!existsSync(envPath)) return;
+  const parsed = parseEnv(readFileSync(envPath, "utf8"));
+  for (const key of ["PUBLISHER_URL", "PUBLISHER_TOKEN"]) {
+    if (!process.env[key] && parsed[key]) process.env[key] = parsed[key];
+  }
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) {
@@ -143,6 +154,7 @@ async function main() {
   const globalFlags = [];
   let publisher;
   if (opts.publish) {
+    loadPublisherEnv(opts.dir);
     publisher = await import("./publisher.mjs");
     publisher.connection();
     if (!opts.book) {

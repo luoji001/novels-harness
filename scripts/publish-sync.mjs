@@ -1,5 +1,6 @@
-import { parseArgs } from "node:util";
-import { resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { parseArgs, parseEnv } from "node:util";
 import { fileURLToPath } from "node:url";
 import { bookIds, syncBook } from "./publisher.mjs";
 
@@ -18,6 +19,13 @@ async function main() {
   const root = resolve(
     values.dir ?? fileURLToPath(new URL("../novels", import.meta.url)),
   );
+  const envPath = join(root, ".env");
+  if (existsSync(envPath)) {
+    const parsed = parseEnv(readFileSync(envPath, "utf8"));
+    for (const key of ["PUBLISHER_URL", "PUBLISHER_TOKEN"]) {
+      if (!process.env[key] && parsed[key]) process.env[key] = parsed[key];
+    }
+  }
   if (
     Boolean(values.book) === Boolean(values.all) ||
     (values.single && !values.chapter) ||
