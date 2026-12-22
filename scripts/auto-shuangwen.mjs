@@ -196,7 +196,7 @@ async function main() {
     for (let round = 1; round <= opts.maxRevise && currentIssues.length > 0; round += 1) {
       console.log(`[第${chapter.chapterNumber}章] 触发自动返工第 ${round}/${opts.maxRevise} 轮（mode: rewrite）...`);
       const reviseBrief = [
-        "请严格修复以下审稿发现的实质问题，同时保持历史架空时代质感、数值前后一致、爽点兑现与章末钩子：",
+        "请严格修复以下审稿发现的实质问题，同时保持本书既定题材与世界观质感、数值前后一致、爽点兑现与章末钩子：",
         ...currentIssues.map((it) => `- [${it.code}] ${it.summary}`),
       ].join("\n");
 
@@ -226,7 +226,7 @@ async function main() {
         "--mode",
         "anti-detect",
         "--brief",
-        "清理总结腔、翻译腔、现代违和词与高频 AI 套话，强化历史架空对话气口和短句爽感节奏，严禁改动剧情事实与数值。",
+        "清理总结腔、翻译腔、违和套话与高频 AI 腔，强化贴合本书题材的对话气口和短句爽感节奏，严禁改动剧情事实与数值。",
         "--json",
       );
       const deslopped = await runInkOS(deslopArgs, opts.dir);
