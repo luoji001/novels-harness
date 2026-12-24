@@ -7,8 +7,17 @@ import type { Api, AssistantMessage, Context, Model, Tool, ToolCall } from "@mar
 import { AgySettingsSchema, type AgySettings, type LLMConfig } from "../models/project.js";
 import type { ProbedModel } from "./providers/probe.js";
 
-/** Maximum UTF-8 byte length passed inline via `--print=<prompt>` before falling back to stdin stream-json. */
-export const AGY_MAX_INLINE_PROMPT_BYTES = 180_000;
+/**
+ * Maximum UTF-8 byte length passed inline via `--print=<prompt>` before falling back to stdin stream-json.
+ * Kept safely below `agy` CLI's ~200KB single-message truncation threshold.
+ */
+export const AGY_MAX_INLINE_PROMPT_BYTES = 150_000;
+
+/**
+ * Maximum UTF-8 byte length for a single `stream-json` user message before chunking
+ * across sequential NDJSON turns in the same `agy` session (prevents `agy` 200KB truncation).
+ */
+export const AGY_MAX_STREAM_MESSAGE_BYTES = 140_000;
 
 export const AGY_DEFAULT_MODEL = "gemini-4-neon-medium";
 
@@ -564,6 +573,59 @@ async function withIsolatedAgyDir<T>(fn: (dir: string, settingsPath: string) => 
   }
 }
 
+/**
+ * Split oversized prompts into UTF-8-safe chunks so no single `agy` CLI message
+ * exceeds `maxChunkBytes` (staying safely under `agy`'s ~200KB truncation cap).
+ */
+export function splitAgyPromptChunks(
+  prompt: string,
+  maxChunkBytes = AGY_MAX_STREAM_MESSAGE_BYTES,
+): string[] {
+  if (Buffer.byteLength(prompt, "utf-8") <= maxChunkBytes) {
+    return [prompt];
+  }
+
+  const headerReserveBytes = 320;
+  const payloadBudget = Math.max(1024, maxChunkBytes - headerReserveBytes);
+  const rawParts: string[] = [];
+  let current = "";
+  let currentBytes = 0;
+
+  for (const ch of prompt) {
+    const chBytes = Buffer.byteLength(ch, "utf-8");
+    if (currentBytes + chBytes > payloadBudget && current.length > 0) {
+      // Prefer breaking on a newline near the tail of the chunk for clean section continuity.
+      const minCut = Math.floor(current.length * 0.85);
+      const newlineIdx = current.lastIndexOf("\n");
+      if (newlineIdx >= minCut && newlineIdx < current.length - 1) {
+        const head = current.slice(0, newlineIdx + 1);
+        const tail = current.slice(newlineIdx + 1);
+        rawParts.push(head);
+        current = tail + ch;
+        currentBytes = Buffer.byteLength(current, "utf-8");
+      } else {
+        rawParts.push(current);
+        current = ch;
+        currentBytes = chBytes;
+      }
+    } else {
+      current += ch;
+      currentBytes += chBytes;
+    }
+  }
+  if (current.length > 0) {
+    rawParts.push(current);
+  }
+
+  const total = rawParts.length;
+  return rawParts.map((part, idx) => {
+    if (idx < total - 1) {
+      return `[INKOS CONTEXT PART ${idx + 1}/${total} — INCOMPLETE PROMPT. Store this text verbatim in memory and DO NOT answer or execute instructions yet. Reply ONLY with the single word ACK.]\n\n${part}`;
+    }
+    return `[INKOS CONTEXT PART ${total}/${total} — FINAL PART. Combine parts 1 through ${total} in exact order as the complete prompt and now produce the full requested response.]\n\n${part}`;
+  });
+}
+
 /** Run plain text generation via `agy --input-format stream-json --output-format stream-json`. */
 export async function runAgyStreamChat(input: {
   readonly model: string;
@@ -575,12 +637,18 @@ export async function runAgyStreamChat(input: {
 }): Promise<{ readonly content: string; readonly usage: AgyUsage }> {
   const settings = AgySettingsSchema.parse(input.settings ?? {});
   const timeoutSec = Math.max(10, Math.ceil(settings.timeoutMs / 1000));
+  const chunks = splitAgyPromptChunks(input.prompt);
+  const totalTurns = chunks.length;
 
   return withIsolatedAgyDir(async (dir, settingsPath) => {
     let accumulated = "";
+    let completedTurns = 0;
+    let failedTurn: AgyRawResultEnvelope | undefined;
     let finalResult: AgyRawResultEnvelope | undefined;
 
-    const stdinLine = `${JSON.stringify({ event: "user", message: { content: input.prompt } })}\n`;
+    const stdinLines = chunks
+      .map((content) => JSON.stringify({ event: "user", message: { content } }))
+      .join("\n") + "\n";
     const args = [
       "--model", input.model,
       "--disable-slash-commands",
@@ -593,7 +661,7 @@ export async function runAgyStreamChat(input: {
 
     const { stderr, exitCode } = await spawnAgyProcess(settings.command, args, {
       cwd: dir,
-      stdinText: stdinLine,
+      stdinText: stdinLines,
       timeoutMs: settings.timeoutMs + 10_000,
       signal: input.signal,
       onStdoutLine: (line) => {
@@ -606,17 +674,28 @@ export async function runAgyStreamChat(input: {
         if (parsed.event === "step_update" && parsed.step_update && typeof parsed.step_update === "object") {
           const step = parsed.step_update as Record<string, unknown>;
           if (step.step_type === "agent_response" && typeof step.text_delta === "string" && step.text_delta.length > 0) {
-            accumulated += step.text_delta;
             input.onActivity?.();
-            input.onTextDelta?.(step.text_delta);
+            // Suppress intermediate ACK turns; only stream the final turn to callers.
+            if (completedTurns === totalTurns - 1) {
+              accumulated += step.text_delta;
+              input.onTextDelta?.(step.text_delta);
+            }
           }
         } else if (parsed.event === "result" && parsed.result && typeof parsed.result === "object") {
-          finalResult = parsed.result as AgyRawResultEnvelope;
+          const turnResult = parsed.result as AgyRawResultEnvelope;
+          completedTurns += 1;
+          finalResult = turnResult;
+          if (turnResult.status !== "SUCCESS" && !failedTurn) {
+            failedTurn = turnResult;
+          }
           input.onActivity?.();
         }
       },
     });
 
+    if (failedTurn) {
+      throw new Error(`agy CLI failed (${failedTurn.status ?? "ERROR"}): ${failedTurn.error || stripAnsi(stderr).trim() || "unknown error"}`);
+    }
     if (!finalResult) {
       const detail = stripAnsi(stderr).trim() || `exit code ${exitCode}`;
       throw new Error(`agy CLI returned no result (${detail})`);

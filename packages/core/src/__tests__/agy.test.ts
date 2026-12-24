@@ -10,6 +10,7 @@ import {
   isSimpleDirectToolSchema,
   listAgyModels,
   parseAgyModelsOutput,
+  splitAgyPromptChunks,
 } from "../llm/agy.js";
 import { probeAgy } from "../llm/agy-probe.js";
 import { chatCompletion, createLLMClient } from "../llm/provider.js";
@@ -181,6 +182,24 @@ describe("Antigravity CLI (agy) provider", () => {
   it("extracts JSON objects from fenced and raw text responses", () => {
     expect(extractJsonObjectFromText("```json\n{\"ok\":true}\n```")).toEqual({ ok: true });
     expect(extractJsonObjectFromText("Here is the result:\n{\"a\":1,\"b\":\"x\"}")).toEqual({ a: 1, b: "x" });
+  });
+
+  it("splits oversized UTF-8 prompts into bounded NDJSON chunks without losing characters", () => {
+    expect(splitAgyPromptChunks("short prompt", 2048)).toEqual(["short prompt"]);
+
+    const lines = Array.from({ length: 120 }, (_, i) => `第${i + 1}行：高墙与蜂群状态结算数据块\n`).join("");
+    const chunks = splitAgyPromptChunks(lines, 2048);
+    expect(chunks.length).toBeGreaterThan(2);
+    for (const chunk of chunks) {
+      expect(Buffer.byteLength(chunk, "utf-8")).toBeLessThanOrEqual(2048);
+    }
+    expect(chunks[0]).toContain("PART 1/");
+    expect(chunks[0]).toContain("Reply ONLY with the single word ACK");
+    expect(chunks[chunks.length - 1]).toContain("FINAL PART");
+
+    // Reconstructing stripped chunks must recover the exact original UTF-8 text.
+    const reconstructed = chunks.map((chunk) => chunk.replace(/^\[INKOS CONTEXT PART[^\n]+\n\n/, "")).join("");
+    expect(reconstructed).toBe(lines);
   });
 
   it("runs isolated chatCompletion, single-tool worker, multi-turn worker, and 3-stage probe via subprocess", async () => {

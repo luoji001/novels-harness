@@ -26,6 +26,7 @@ function parseArgs(argv) {
     book: undefined,
     count: 1,
     words: undefined,
+    maxWords: undefined,
     maxRevise: 2,
     deslop: false,
     publish: false,
@@ -44,6 +45,7 @@ function parseArgs(argv) {
     else if (arg === "--book") opts.book = next();
     else if (arg === "--count") opts.count = Number.parseInt(next(), 10);
     else if (arg === "--words") opts.words = Number.parseInt(next(), 10);
+    else if (arg === "--max-words") opts.maxWords = Number.parseInt(next(), 10);
     else if (arg === "--max-revise") opts.maxRevise = Number.parseInt(next(), 10);
     else if (arg === "--deslop") opts.deslop = true;
     else if (arg === "--publish") opts.publish = true;
@@ -65,6 +67,7 @@ function printHelp() {
   --book <book-id>     书籍 ID（目录下只有一本书时可省略）
   --count <n>          连续自动生成的章数（默认: 1）
   --words <n>          覆盖每章目标字数（例如: 3000）
+  --max-words <n>      单章超长自动瘦身门禁（默认读取 book.json 中的 maxChapterLength）
   --max-revise <n>     每章审稿发现实质问题后的最大自动返工轮次（默认: 2，0=不自动返工）
   --deslop             每章定稿前额外跑一轮 anti-detect 语义去 AI 味（默认关闭以省 token）
   --publish            按最终落盘的审稿结果同步章节到书站（默认关闭）
@@ -166,8 +169,24 @@ async function main() {
   if (opts.service) globalFlags.push("--service", opts.service);
   if (opts.model) globalFlags.push("--model", opts.model);
 
+  let bookLengthConfig = {};
+  if (opts.book) {
+    const bookJsonPath = join(opts.dir, "works", opts.book, "source", "book.json");
+    if (existsSync(bookJsonPath)) {
+      try {
+        bookLengthConfig = JSON.parse(readFileSync(bookJsonPath, "utf8"));
+      } catch {
+        bookLengthConfig = {};
+      }
+    }
+  }
+  const effectiveMaxWords = opts.maxWords ?? bookLengthConfig.maxChapterLength;
+  const effectiveTargetWords = opts.words ?? bookLengthConfig.chapterWordCount ?? 2800;
+
   console.log(`[auto-shuangwen] 工作区: ${opts.dir}`);
-  console.log(`[auto-shuangwen] 目标连写: ${opts.count} 章 | 最大自动返工: ${opts.maxRevise} 轮 | 自动去AI味: ${opts.deslop ? "开" : "关"}`);
+  console.log(
+    `[auto-shuangwen] 目标连写: ${opts.count} 章 | 最大自动返工: ${opts.maxRevise} 轮 | 超长瘦身门禁: ${effectiveMaxWords ? `${effectiveMaxWords} 字` : "关"} | 自动去AI味: ${opts.deslop ? "开" : "关"}`,
+  );
 
   for (let i = 1; i <= opts.count; i += 1) {
     console.log(`\n========== [${i}/${opts.count}] 开始生成下一章 ==========`);
@@ -185,8 +204,9 @@ async function main() {
 
     let finalReview = chapter.observations;
     let currentIssues = extractActionableIssues(finalReview);
+    let currentWordCount = chapter.wordCount;
     console.log(
-      `[第${chapter.chapterNumber}章] 《${chapter.title}》 初稿完成 | ${chapter.wordCount} 字 | 检出实质问题: ${currentIssues.length} 条`,
+      `[第${chapter.chapterNumber}章] 《${chapter.title}》 初稿完成 | ${currentWordCount} 字 | 检出实质问题: ${currentIssues.length} 条`,
     );
     for (const issue of currentIssues) {
       console.log(`  - [${issue.code}] ${issue.summary}`);
@@ -207,13 +227,58 @@ async function main() {
       const revised = await runInkOS(reviseArgs, opts.dir);
       finalReview = revised.observations;
       currentIssues = extractActionableIssues(finalReview);
+      currentWordCount = revised.wordCount;
       console.log(
-        `[第${chapter.chapterNumber}章] 返工第 ${round} 轮结束 | changed=${revised.changed} | ${revised.wordCount} 字 | 剩余实质问题: ${currentIssues.length} 条`,
+        `[第${chapter.chapterNumber}章] 返工第 ${round} 轮结束 | changed=${revised.changed} | ${currentWordCount} 字 | 剩余实质问题: ${currentIssues.length} 条`,
       );
       for (const issue of currentIssues) {
         console.log(`  - [${issue.code}] ${issue.summary}`);
       }
       if (!revised.changed) break;
+    }
+
+    // 超长与通俗化自动瘦身门禁
+    if (effectiveMaxWords && currentWordCount > effectiveMaxWords) {
+      console.log(
+        `[第${chapter.chapterNumber}章] 当前 ${currentWordCount} 字超过上限 ${effectiveMaxWords} 字，触发自动瘦身与通俗化精修（mode: polish）...`,
+      );
+      const slimBrief = [
+        `本章当前 ${currentWordCount} 字，显著超出上限 ${effectiveMaxWords} 字。请在完整保留所有已定核心剧情事实、时间线、关键数值、人物立场与章末钩子的前提下，大幅瘦身精简至约 ${effectiveTargetWords} 字（严禁超过 ${effectiveMaxWords} 字）：`,
+        "1. 删去重复复述前文背景的段落、流程化过渡废话和冗长内心独白；",
+        "2. 砍掉大段对着屏幕念报表/念技术原理的学术腔，把生僻专业术语改成普通读者一眼看懂的大白话、钱与时间对比或生动比喻；",
+        "3. 强化短句快对话与人物动作神态，保持手机端短段落爽快阅读节奏。",
+      ].join("\n");
+      const slimArgs = [...globalFlags, "revise"];
+      if (opts.book) slimArgs.push(opts.book);
+      slimArgs.push(String(chapter.chapterNumber), "--mode", "polish", "--brief", slimBrief, "--json");
+
+      const slimmed = await runInkOS(slimArgs, opts.dir);
+      finalReview = slimmed.observations;
+      currentIssues = extractActionableIssues(finalReview);
+      currentWordCount = slimmed.wordCount;
+      console.log(
+        `[第${chapter.chapterNumber}章] 自动瘦身完成 | changed=${slimmed.changed} | ${currentWordCount} 字 | 剩余实质问题: ${currentIssues.length} 条`,
+      );
+      for (const issue of currentIssues) {
+        console.log(`  - [${issue.code}] ${issue.summary}`);
+      }
+      if (currentIssues.length > 0 && opts.maxRevise > 0) {
+        console.log(`[第${chapter.chapterNumber}章] 瘦身后复审检出问题，执行 1 轮收口修复（mode: spot-fix）...`);
+        const postSlimBrief = [
+          `请仅修复以下审稿发现的实质问题，并保持篇幅在 ${effectiveMaxWords} 字以内、语言通俗精炼：`,
+          ...currentIssues.map((it) => `- [${it.code}] ${it.summary}`),
+        ].join("\n");
+        const postSlimArgs = [...globalFlags, "revise"];
+        if (opts.book) postSlimArgs.push(opts.book);
+        postSlimArgs.push(String(chapter.chapterNumber), "--mode", "spot-fix", "--brief", postSlimBrief, "--json");
+        const fixed = await runInkOS(postSlimArgs, opts.dir);
+        finalReview = fixed.observations;
+        currentIssues = extractActionableIssues(finalReview);
+        currentWordCount = fixed.wordCount;
+        console.log(
+          `[第${chapter.chapterNumber}章] 瘦身后修复结束 | changed=${fixed.changed} | ${currentWordCount} 字 | 剩余实质问题: ${currentIssues.length} 条`,
+        );
+      }
     }
 
     // 可选去 AI 味精修
@@ -232,7 +297,8 @@ async function main() {
       const deslopped = await runInkOS(deslopArgs, opts.dir);
       finalReview = deslopped.observations;
       currentIssues = extractActionableIssues(finalReview);
-      console.log(`[第${chapter.chapterNumber}章] 去 AI 味完成 | changed=${deslopped.changed} | ${deslopped.wordCount} 字`);
+      currentWordCount = deslopped.wordCount;
+      console.log(`[第${chapter.chapterNumber}章] 去 AI 味完成 | changed=${deslopped.changed} | ${currentWordCount} 字`);
     }
 
     if (!Array.isArray(finalReview) || finalReview.some(o => !o || o.code === "review-unavailable" || o.assessment === "unavailable" || o.category === "execution")) {
