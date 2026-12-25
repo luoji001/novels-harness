@@ -507,6 +507,7 @@ function buildPrompt({
   existingFocusBlock,
   recentLogTail,
   latestFeed,
+  dailyFeed,
   hotFeed,
   openSourceFeed,
 }) {
@@ -549,9 +550,8 @@ function buildPrompt({
     "<AIHOT_REFERENCE_DATA>",
     "=== 过去24小时重点 ===",
     latestFeed.slice(0, 12000),
-    "",
-    "=== 当前热门事件 ===",
-    hotFeed.slice(0, 8000),
+    ...(dailyFeed ? ["", "=== AI 日报（精选综述） ===", dailyFeed.slice(0, 10000)] : []),
+    ...(hotFeed ? ["", "=== 当前热门事件 ===", hotFeed.slice(0, 8000)] : []),
     ...(openSourceFeed ? ["", "=== 开源/闭源相关近期动态 ===", openSourceFeed.slice(0, 8000)] : []),
     "</AIHOT_REFERENCE_DATA>",
   ].join("\n");
@@ -605,6 +605,7 @@ async function syncSingleBook({ bookId, opts, date, dateTime, feeds }) {
     existingFocusBlock: existingBlock,
     recentLogTail,
     latestFeed: feeds.latestFeed,
+    dailyFeed: feeds.dailyFeed,
     hotFeed: feeds.hotFeed,
     openSourceFeed: feeds.openSourceFeed,
   });
@@ -672,12 +673,13 @@ async function main() {
 
   console.log(`[${dateTime}] Fetching live AIHOT feeds once for ${pendingBookIds.length} book(s): ${pendingBookIds.join(", ")}...`);
   const userAgent = await buildAihotUserAgent();
-  const [latestFeed, hotFeed, openSourceFeed] = await Promise.all([
+  const [latestFeed, dailyFeed, hotFeed, openSourceFeed] = await Promise.all([
     fetchAihotEndpoint("https://aihot.news/api/v1/agent/latest", userAgent),
+    fetchAihotEndpoint("https://aihot.news/api/v1/agent/daily", userAgent).catch(() => ""),
     fetchAihotEndpoint("https://aihot.news/api/v1/agent/hot", userAgent).catch(() => ""),
     fetchAihotEndpoint("https://aihot.news/api/v1/agent/search?q=%E5%BC%80%E6%BA%90", userAgent).catch(() => ""),
   ]);
-  const feeds = { latestFeed, hotFeed, openSourceFeed };
+  const feeds = { latestFeed, dailyFeed, hotFeed, openSourceFeed };
 
   const failures = [];
   for (const bookId of pendingBookIds) {
