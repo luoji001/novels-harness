@@ -11,10 +11,18 @@
  */
 
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
+import {
+  buildEvalReviseBrief,
+  findChapterFile,
+  runEvalChapter,
+  runEvalCompare,
+  shouldAllowPublishAfterEval,
+} from "./eval-bridge.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..");
@@ -29,6 +37,12 @@ function parseArgs(argv) {
     maxWords: undefined,
     maxRevise: 2,
     deslop: false,
+    evalGate: false,
+    evalDir: undefined,
+    evalModel: undefined,
+    evalProvider: undefined,
+    maxEvalRevise: 2,
+    evalCompare: false,
     publish: false,
     cooldown: 5,
     service: undefined,
@@ -48,6 +62,12 @@ function parseArgs(argv) {
     else if (arg === "--max-words") opts.maxWords = Number.parseInt(next(), 10);
     else if (arg === "--max-revise") opts.maxRevise = Number.parseInt(next(), 10);
     else if (arg === "--deslop") opts.deslop = true;
+    else if (arg === "--eval") opts.evalGate = true;
+    else if (arg === "--eval-dir") opts.evalDir = resolve(next());
+    else if (arg === "--eval-model") opts.evalModel = next();
+    else if (arg === "--eval-provider") opts.evalProvider = next();
+    else if (arg === "--max-eval-revise") opts.maxEvalRevise = Number.parseInt(next(), 10);
+    else if (arg === "--eval-compare") opts.evalCompare = true;
     else if (arg === "--publish") opts.publish = true;
     else if (arg === "--no-deslop") opts.deslop = false;
     else if (arg === "--cooldown") opts.cooldown = Number.parseInt(next(), 10);
@@ -69,6 +89,11 @@ function printHelp() {
   --words <n>          覆盖每章目标字数（例如: 3000）
   --max-words <n>      单章超长自动瘦身门禁（默认读取 book.json 中的 maxChapterLength）
   --max-revise <n>     每章审稿发现实质问题后的最大自动返工轮次（默认: 2，0=不自动返工）
+  --eval               启用独立第三方评测 Harness（information-evaluation）门禁，未达 PASS 自动按改稿单返修并拦截发布
+  --eval-dir <path>    评测 Harness 仓库路径（默认: ../information-evaluation）
+  --eval-model <slug>  覆盖评测裁判模型（如: gemini-4-neon-medium）
+  --max-eval-revise <n> 外部评测未通过时的最大自动返修轮次（默认: 2）
+  --eval-compare       触发外部评测返修后，追加 AB/BA 正反双序盲评验证未退化
   --deslop             每章定稿前额外跑一轮 anti-detect 语义去 AI 味（默认关闭以省 token）
   --publish            按最终落盘的审稿结果同步章节到书站（默认关闭）
   --cooldown <sec>     章间冷却秒数（默认: 5）
@@ -185,7 +210,7 @@ async function main() {
 
   console.log(`[auto-shuangwen] 工作区: ${opts.dir}`);
   console.log(
-    `[auto-shuangwen] 目标连写: ${opts.count} 章 | 最大自动返工: ${opts.maxRevise} 轮 | 超长瘦身门禁: ${effectiveMaxWords ? `${effectiveMaxWords} 字` : "关"} | 自动去AI味: ${opts.deslop ? "开" : "关"}`,
+    `[auto-shuangwen] 目标连写: ${opts.count} 章 | 最大自动返工: ${opts.maxRevise} 轮 | 超长瘦身门禁: ${effectiveMaxWords ? `${effectiveMaxWords} 字` : "关"} | 独立评测门禁: ${opts.evalGate ? `开(最多${opts.maxEvalRevise}轮)` : "关"} | 自动去AI味: ${opts.deslop ? "开" : "关"}`,
   );
 
   for (let i = 1; i <= opts.count; i += 1) {
@@ -308,7 +333,117 @@ async function main() {
     } else {
       console.log(`[第${chapter.chapterNumber}章] 本轮无待返工项。`);
     }
-    if (publisher) {
+
+    // 外部独立评测 Harness 门禁（Phase 1 内环闭环：未 PASS 自动按 .revise-brief.md 返修，仍不通过则硬熔断拦截发布）
+    let evalBlockedPublish = false;
+    if (opts.evalGate) {
+      const targetBookId = opts.book;
+      if (!targetBookId) {
+        throw new Error("启用 --eval 门禁时请通过 --book 指定书籍 ID");
+      }
+      const evalTmpDir = mkdtempSync(join(tmpdir(), "inkos-auto-eval-"));
+      try {
+        const preEvalFile = findChapterFile(opts.dir, targetBookId, chapter.chapterNumber);
+        const v1SnapshotPath = preEvalFile ? join(evalTmpDir, `v1_ch${chapter.chapterNumber}.md`) : undefined;
+        if (preEvalFile && v1SnapshotPath) copyFileSync(preEvalFile, v1SnapshotPath);
+
+        console.log(`[第${chapter.chapterNumber}章] 启动独立第三方评测门禁（information-evaluation）...`);
+        let evalResult = await runEvalChapter({
+          evalDir: opts.evalDir,
+          novelsDir: opts.dir,
+          bookId: targetBookId,
+          chapterNumber: chapter.chapterNumber,
+          model: opts.evalModel,
+          provider: opts.evalProvider,
+        });
+        console.log(
+          `[第${chapter.chapterNumber}章] 外部评测完成 (${evalResult.runId}): ${evalResult.verdict.status} | 总分 ${evalResult.verdict.overallScore} | 追读 ${evalResult.verdict.dimensions.retention ?? "-"} | 逻辑 ${evalResult.verdict.dimensions.logic ?? "-"} | 文采 ${evalResult.verdict.dimensions.prose ?? "-"} | L1 ${evalResult.verdict.dimensions.craftL1}`,
+        );
+
+        let evalRevised = false;
+        for (let er = 1; er <= opts.maxEvalRevise && !shouldAllowPublishAfterEval(evalResult.verdict); er += 1) {
+          console.log(
+            `[第${chapter.chapterNumber}章] 外部评测未通过（${evalResult.verdict.status}），按改稿单触发第 ${er}/${opts.maxEvalRevise} 轮返修...`,
+          );
+          const evalBrief = buildEvalReviseBrief({
+            reviseBriefMarkdown: evalResult.reviseBrief,
+            targetWords: effectiveTargetWords,
+            maxWords: effectiveMaxWords,
+          });
+          const evalRevArgs = [...globalFlags, "revise", targetBookId, String(chapter.chapterNumber), "--mode", "rewrite", "--brief", evalBrief, "--json"];
+          const evalFixed = await runInkOS(evalRevArgs, opts.dir);
+          evalRevised = evalRevised || Boolean(evalFixed.changed);
+          finalReview = evalFixed.observations;
+          currentIssues = extractActionableIssues(finalReview);
+          currentWordCount = evalFixed.wordCount;
+          console.log(
+            `[第${chapter.chapterNumber}章] 外评返修第 ${er} 轮结束 | changed=${evalFixed.changed} | ${currentWordCount} 字 | 内部剩余问题: ${currentIssues.length} 条`,
+          );
+
+          if (currentIssues.length > 0 && opts.maxRevise > 0) {
+            const spotArgs = [
+              ...globalFlags,
+              "revise",
+              targetBookId,
+              String(chapter.chapterNumber),
+              "--mode",
+              "spot-fix",
+              "--brief",
+              ["请仅修复以下内部审稿问题：", ...currentIssues.map((it) => `- [${it.code}] ${it.summary}`)].join("\n"),
+              "--json",
+            ];
+            const spotFixed = await runInkOS(spotArgs, opts.dir);
+            finalReview = spotFixed.observations;
+            currentIssues = extractActionableIssues(finalReview);
+            currentWordCount = spotFixed.wordCount;
+          }
+
+          evalResult = await runEvalChapter({
+            evalDir: opts.evalDir,
+            novelsDir: opts.dir,
+            bookId: targetBookId,
+            chapterNumber: chapter.chapterNumber,
+            model: opts.evalModel,
+            provider: opts.evalProvider,
+          });
+          console.log(
+            `[第${chapter.chapterNumber}章] 外评复检结果 (${evalResult.runId}): ${evalResult.verdict.status} | 总分 ${evalResult.verdict.overallScore}`,
+          );
+        }
+
+        if (opts.evalCompare && evalRevised && v1SnapshotPath) {
+          const postEvalFile = findChapterFile(opts.dir, targetBookId, chapter.chapterNumber);
+          if (postEvalFile) {
+            const cmp = await runEvalCompare({
+              evalDir: opts.evalDir,
+              novelsDir: opts.dir,
+              bookId: targetBookId,
+              chapterNumber: chapter.chapterNumber,
+              v1Path: v1SnapshotPath,
+              v2Path: postEvalFile,
+              genre: bookLengthConfig.genre,
+              model: opts.evalModel,
+              provider: opts.evalProvider,
+            });
+            console.log(
+              `[第${chapter.chapterNumber}章] AB/BA 双盲对比: winner=${cmp.result.finalWinner} | 正反一致=${cmp.result.consistentAcrossOrders} | 报告: ${cmp.paths.compareMd}`,
+            );
+          }
+        }
+
+        if (!shouldAllowPublishAfterEval(evalResult.verdict)) {
+          evalBlockedPublish = true;
+          process.exitCode = 2;
+          console.error(
+            `[第${chapter.chapterNumber}章] 外部评测门禁熔断：达到返修上限后仍为 ${evalResult.verdict.status} (${evalResult.verdict.overallScore})，已拦截自动发布。请查阅改稿单: ${evalResult.paths.reviseBrief}`,
+          );
+        }
+      } finally {
+        rmSync(evalTmpDir, { recursive: true, force: true });
+      }
+    }
+
+    if (publisher && !evalBlockedPublish) {
       try {
         const result = await publisher.syncBook(opts.dir, opts.book, {chapter: chapter.chapterNumber});
         console.log("[publisher]", JSON.stringify(result));
