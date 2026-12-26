@@ -21,6 +21,7 @@ import {
   getLatestChapterNumber,
   readBookMeta,
   readSyncedChapterEval,
+  runEvalArc,
   runEvalChapter,
   runEvalCompare,
   shouldAllowPublishAfterEval,
@@ -40,6 +41,8 @@ function parseArgs(argv) {
     skipInitialEval: false,
     compare: true,
     syncDownstream: false,
+    refreshArc: false,
+    arcWindow: 6,
     publish: false,
     evalDir: undefined,
     evalModel: undefined,
@@ -62,6 +65,8 @@ function parseArgs(argv) {
     else if (arg === "--no-compare") opts.compare = false;
     else if (arg === "--compare") opts.compare = true;
     else if (arg === "--sync-downstream") opts.syncDownstream = true;
+    else if (arg === "--refresh-arc") opts.refreshArc = true;
+    else if (arg === "--arc-window") opts.arcWindow = Number.parseInt(next(), 10);
     else if (arg === "--publish") opts.publish = true;
     else if (arg === "--eval-dir") opts.evalDir = resolve(next());
     else if (arg === "--eval-model") opts.evalModel = next();
@@ -269,17 +274,19 @@ async function main() {
         model: opts.evalModel,
         provider: opts.evalProvider,
       });
+      const fresh = currentEval.result?.l2?.retention?.scores?.freshnessAndVariation;
       console.log(
-        `[eval-revise] 独立复评结果 (${currentEval.runId}): ${currentEval.verdict.status} | 总分 ${currentEval.verdict.overallScore} | 追读 ${currentEval.verdict.dimensions.retention ?? "-"} | 逻辑 ${currentEval.verdict.dimensions.logic ?? "-"} | 文采 ${currentEval.verdict.dimensions.prose ?? "-"} | L1 ${currentEval.verdict.dimensions.craftL1}`,
+        `[eval-revise] 独立复评结果 (${currentEval.runId}): ${currentEval.verdict.status} | 总分 ${currentEval.verdict.overallScore} | 追读 ${currentEval.verdict.dimensions.retention ?? "-"}${fresh !== undefined ? `(新鲜度${fresh})` : ""} | 逻辑 ${currentEval.verdict.dimensions.logic ?? "-"} | 文采 ${currentEval.verdict.dimensions.prose ?? "-"} | L1 ${currentEval.verdict.dimensions.craftL1}`,
       );
     }
 
     let compareSummary;
+    let compareOutcome;
     if (opts.compare && revisedAny) {
       const latestFile = findChapterFile(opts.dir, opts.book, opts.chapter);
       if (latestFile) {
         console.log(`\n[eval-revise] 执行改稿前后 AB/BA 双盲对比（原稿 V1 vs 终稿 V2）...`);
-        const cmp = await runEvalCompare({
+        compareOutcome = await runEvalCompare({
           evalDir: opts.evalDir,
           novelsDir: opts.dir,
           bookId: opts.book,
@@ -291,21 +298,28 @@ async function main() {
           provider: opts.evalProvider,
         });
         compareSummary = {
-          finalWinner: cmp.result.finalWinner,
-          consistentAcrossOrders: cmp.result.consistentAcrossOrders,
-          compareMd: cmp.paths.compareMd,
+          finalWinner: compareOutcome.result.finalWinner,
+          consistentAcrossOrders: compareOutcome.result.consistentAcrossOrders,
+          regressed: compareOutcome.regressed,
+          compareMd: compareOutcome.paths.compareMd,
         };
         console.log(
-          `[eval-revise] 双盲对比完成: winner=${cmp.result.finalWinner} | 正反一致=${cmp.result.consistentAcrossOrders} | 报告: ${cmp.paths.compareMd}`,
+          `[eval-revise] 双盲对比完成: winner=${compareOutcome.result.finalWinner} | 正反一致=${compareOutcome.result.consistentAcrossOrders} | 退化判定=${compareOutcome.regressed ? "是(警告)" : "否"} | 报告: ${compareOutcome.paths.compareMd}`,
         );
       }
     }
 
-    const passed = shouldAllowPublishAfterEval(currentEval.verdict);
+    const passed = shouldAllowPublishAfterEval(currentEval.verdict, compareOutcome);
     if (!passed) {
-      console.error(
-        `[eval-revise] 硬门禁拦截：第 ${opts.chapter} 章达到最大返修轮次后仍为 ${currentEval.verdict.status} (${currentEval.verdict.overallScore})，详见 ${currentEval.paths.reviseBrief}`,
-      );
+      if (compareOutcome?.regressed) {
+        console.error(
+          `[eval-revise] 防退化拦截：AB/BA 双盲对比判定第 ${opts.chapter} 章改稿后反不如原稿（winner=${compareOutcome.result.finalWinner}），详见 ${compareOutcome.paths.compareMd}`,
+        );
+      } else {
+        console.error(
+          `[eval-revise] 硬门禁拦截：第 ${opts.chapter} 章达到最大返修轮次后仍为 ${currentEval.verdict.status} (${currentEval.verdict.overallScore})，详见 ${currentEval.paths.reviseBrief}`,
+        );
+      }
       process.exitCode = 2;
       return;
     }
@@ -317,6 +331,22 @@ async function main() {
       );
       await runInkOS([...globalFlags, "write", "sync", opts.book, String(opts.chapter), "--json"], opts.dir);
       console.log(`[eval-revise] 下游状态投影同步完成。`);
+    }
+
+    if (opts.refreshArc && latestChapter >= 3) {
+      console.log(`\n[eval-revise] 已启用 --refresh-arc，刷新区间弧光体检与写前纠偏单（最新第 ${latestChapter} 章）...`);
+      const arc = await runEvalArc({
+        evalDir: opts.evalDir,
+        novelsDir: opts.dir,
+        bookId: opts.book,
+        toChapter: latestChapter,
+        window: opts.arcWindow,
+        model: opts.evalModel,
+        provider: opts.evalProvider,
+      });
+      console.log(
+        `[eval-revise] 区间弧光体检已刷新 (${arc.runId}) -> ${arc.paths.arcSteeringBrief}`,
+      );
     }
 
     if (opts.publish) {

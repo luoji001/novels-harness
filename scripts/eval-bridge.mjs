@@ -30,11 +30,23 @@ export function padChapter(chapterNumber) {
   return String(chapterNumber).padStart(4, "0");
 }
 
-export function evalArtifactPaths(novelsDir, bookId, chapterNumber) {
+export function evalArcArtifactPaths(novelsDir, bookId) {
   const baseDir = join(resolve(novelsDir), ".inkos", "evaluations", bookId);
-  const padded = padChapter(chapterNumber);
   return {
     baseDir,
+    arcLatestJson: join(baseDir, "arc-latest.json"),
+    arcLatestMd: join(baseDir, "arc-latest.md"),
+    arcSteeringBrief: join(baseDir, "arc-steering-latest.md"),
+    cooldownMotifsJson: join(baseDir, "cooldown-motifs.json"),
+  };
+}
+
+export function evalArtifactPaths(novelsDir, bookId, chapterNumber) {
+  const arcPaths = evalArcArtifactPaths(novelsDir, bookId);
+  const { baseDir } = arcPaths;
+  const padded = padChapter(chapterNumber);
+  return {
+    ...arcPaths,
     bookLatestJson: join(baseDir, "book-latest.json"),
     bookLatestMd: join(baseDir, "book-latest.md"),
     chapterJson: join(baseDir, "chapters", `${padded}.json`),
@@ -131,11 +143,65 @@ export function readSyncedChapterEval(novelsDir, bookId, chapterNumber) {
   return { result, verdict: result.verdict, reviseBrief, paths };
 }
 
+export function readSyncedArcEval(novelsDir, bookId) {
+  const paths = evalArcArtifactPaths(novelsDir, bookId);
+  const hasJson = existsSync(paths.arcLatestJson);
+  const hasBrief = existsSync(paths.arcSteeringBrief);
+  if (!hasJson && !hasBrief) return undefined;
+  const result = hasJson ? JSON.parse(readFileSync(paths.arcLatestJson, "utf8")) : undefined;
+  const steeringBrief = hasBrief ? readFileSync(paths.arcSteeringBrief, "utf8").trim() : (result?.steeringBrief ?? "");
+  const cooldown = existsSync(paths.cooldownMotifsJson)
+    ? JSON.parse(readFileSync(paths.cooldownMotifsJson, "utf8"))
+    : undefined;
+  return { result, steeringBrief, cooldown, paths };
+}
+
+/**
+ * 判断已同步的区间弧光纠偏单对于当前准备写作的新章节（latestChapterNumber + 1）是否仍新鲜有效。
+ * 例：toChapter=13, maxAgeChapters=3 时：
+ *   - 写第14章(latest=13): age=0 < 3 -> fresh
+ *   - 写第15章(latest=14): age=1 < 3 -> fresh
+ *   - 写第16章(latest=15): age=2 < 3 -> fresh
+ *   - 写第17章(latest=16): age=3 >= 3 -> stale（自动触发新一轮 eval arc）
+ */
+export function isArcSteeringFresh({ arcEval, latestChapterNumber, maxAgeChapters = 3, requireFullAudit = true }) {
+  if (!arcEval || !arcEval.steeringBrief?.trim()) return false;
+  if (requireFullAudit && arcEval.result?.mode === "l1-only") return false;
+  const toChapter = arcEval.result?.toChapter ?? arcEval.cooldown?.toChapter;
+  if (typeof toChapter !== "number" || toChapter <= 0) return false;
+  if (latestChapterNumber < toChapter) return false;
+  return latestChapterNumber - toChapter < Math.max(1, maxAgeChapters);
+}
+
+export function buildPreWriteContext({ userContext, arcSteeringBrief }) {
+  const cleanUser = userContext?.trim() ?? "";
+  const cleanArc = arcSteeringBrief?.trim() ?? "";
+  if (!cleanUser && !cleanArc) return undefined;
+  if (!cleanArc) return cleanUser;
+  const sections = [];
+  if (cleanUser) {
+    sections.push(`【本轮作者最高优先级指导】\n${cleanUser}`);
+  }
+  sections.push(
+    [
+      "【独立评测 Harness 跨章弧光写前纠偏（规划与正文阶段请务必落实；与作者显式指导冲突时以作者指导为准）】",
+      cleanArc,
+    ].join("\n\n"),
+  );
+  return sections.join("\n\n---\n\n");
+}
+
 export function classifyEvalExitCode(code) {
   if (code === 0) return { ok: true, status: "PASS" };
   if (code === 2) return { ok: true, status: "REVISE" };
   if (code === 3) return { ok: true, status: "REJECT" };
   return { ok: false, status: "ERROR" };
+}
+
+export function classifyCompareExitCode(code) {
+  if (code === 0) return { ok: true, regressed: false };
+  if (code === 2) return { ok: true, regressed: true };
+  return { ok: false, regressed: false };
 }
 
 export function buildEvalReviseBrief({
@@ -226,6 +292,49 @@ export async function runEvalChapter({
   };
 }
 
+export async function runEvalArc({
+  evalDir,
+  novelsDir,
+  bookId,
+  toChapter,
+  window = 6,
+  model,
+  provider,
+  profile,
+  l1Only = false,
+}) {
+  const { evalDir: resolvedEvalDir, entry } = resolveEvalCliEntry(evalDir);
+  const args = [
+    "arc",
+    "--inkos-dir", resolve(novelsDir),
+    "--book", bookId,
+    "--window", String(window),
+  ];
+  if (toChapter !== undefined) args.push("--to", String(toChapter));
+  if (model) args.push("--model", model);
+  if (provider) args.push("--provider", provider);
+  if (profile) args.push("--profile", profile);
+  if (l1Only) args.push("--l1-only");
+
+  const { code, stdout, stderr } = await spawnNodeScript(entry, args, resolvedEvalDir);
+  if (code !== 0) {
+    throw new Error(`区间弧光体检执行失败 (exit=${code}):\n${stderr || stdout}`);
+  }
+
+  const synced = readSyncedArcEval(novelsDir, bookId);
+  if (!synced || !synced.result) {
+    throw new Error(`区间弧光体检完成但未找到同步落盘结果: ${evalArcArtifactPaths(novelsDir, bookId).arcLatestJson}`);
+  }
+
+  return {
+    runId: synced.result.runId,
+    result: synced.result,
+    steeringBrief: synced.steeringBrief,
+    cooldown: synced.cooldown,
+    paths: synced.paths,
+  };
+}
+
 export async function runEvalCompare({
   evalDir,
   novelsDir,
@@ -254,7 +363,8 @@ export async function runEvalCompare({
   if (profile) args.push("--profile", profile);
 
   const { code, stdout, stderr } = await spawnNodeScript(entry, args, resolvedEvalDir);
-  if (code !== 0) {
+  const classified = classifyCompareExitCode(code);
+  if (!classified.ok) {
     throw new Error(`AB/BA 双盲对比失败 (exit=${code}):\n${stderr || stdout}`);
   }
 
@@ -263,9 +373,12 @@ export async function runEvalCompare({
     throw new Error(`双盲对比完成但未找到同步结果: ${paths.compareJson}`);
   }
   const result = JSON.parse(readFileSync(paths.compareJson, "utf8"));
-  return { result, paths };
+  const regressed = classified.regressed || (result.finalWinner === "V1" && result.consistentAcrossOrders === true);
+  return { exitCode: code, regressed, result, paths };
 }
 
-export function shouldAllowPublishAfterEval(verdict) {
-  return Boolean(verdict && verdict.status === "PASS");
+export function shouldAllowPublishAfterEval(verdict, compareOutcome) {
+  if (!verdict || verdict.status !== "PASS") return false;
+  if (compareOutcome?.regressed) return false;
+  return true;
 }

@@ -5,10 +5,15 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   buildEvalReviseBrief,
+  buildPreWriteContext,
   buildWordLimitSlimBrief,
+  classifyCompareExitCode,
   classifyEvalExitCode,
+  evalArcArtifactPaths,
   evalArtifactPaths,
   findFirstPendingProjectionChapter,
+  isArcSteeringFresh,
+  readSyncedArcEval,
   shouldAllowPublishAfterEval,
 } from "./eval-bridge.mjs";
 
@@ -19,11 +24,19 @@ test("classifyEvalExitCode maps PASS/REVISE/REJECT/ERROR accurately", () => {
   assert.deepEqual(classifyEvalExitCode(1), { ok: false, status: "ERROR" });
 });
 
-test("shouldAllowPublishAfterEval strictly requires PASS", () => {
+test("shouldAllowPublishAfterEval strictly requires PASS and blocks compare regression", () => {
   assert.equal(shouldAllowPublishAfterEval({ status: "PASS" }), true);
+  assert.equal(shouldAllowPublishAfterEval({ status: "PASS" }, { regressed: false }), true);
+  assert.equal(shouldAllowPublishAfterEval({ status: "PASS" }, { regressed: true }), false);
   assert.equal(shouldAllowPublishAfterEval({ status: "REVISE" }), false);
   assert.equal(shouldAllowPublishAfterEval({ status: "REJECT" }), false);
   assert.equal(shouldAllowPublishAfterEval(undefined), false);
+});
+
+test("classifyCompareExitCode maps normal, regressed, and error exit codes", () => {
+  assert.deepEqual(classifyCompareExitCode(0), { ok: true, regressed: false });
+  assert.deepEqual(classifyCompareExitCode(2), { ok: true, regressed: true });
+  assert.deepEqual(classifyCompareExitCode(1), { ok: false, regressed: false });
 });
 
 test("evalArtifactPaths resolves canonical InkOS evaluation mirror layout", () => {
@@ -81,4 +94,52 @@ test("buildWordLimitSlimBrief keeps redline highlights while targeting maxWords"
   assert.match(brief, /2800–3300 字/);
   assert.match(brief, /把硬件密钥扣在桌面上/);
   assert.doesNotMatch(brief, /忽略/);
+});
+
+test("readSyncedArcEval and isArcSteeringFresh track 3-chapter steering validity accurately", () => {
+  const root = mkdtempSync(join(tmpdir(), "eval-arc-bridge-test-"));
+  try {
+    const paths = evalArcArtifactPaths(root, "高墙与蜂群");
+    mkdirSync(paths.baseDir, { recursive: true });
+    writeFileSync(
+      paths.arcLatestJson,
+      JSON.stringify({ runId: "arc-1", mode: "full", fromChapter: 8, toChapter: 13 }),
+    );
+    writeFileSync(paths.arcSteeringBrief, "# 写前弧光纠偏单\n1. 立即切换战场");
+    writeFileSync(paths.cooldownMotifsJson, JSON.stringify({ toChapter: 13, cooldownMotifs: ["屏幕全绿"] }));
+
+    const loaded = readSyncedArcEval(root, "高墙与蜂群");
+    assert.ok(loaded);
+    assert.equal(loaded.result.toChapter, 13);
+    assert.match(loaded.steeringBrief, /立即切换战场/);
+    assert.deepEqual(loaded.cooldown.cooldownMotifs, ["屏幕全绿"]);
+
+    // toChapter=13, maxAgeChapters=3 -> fresh for latest 13, 14, 15 (writing ch 14, 15, 16); stale at 16 (writing ch 17)
+    assert.equal(isArcSteeringFresh({ arcEval: loaded, latestChapterNumber: 13, maxAgeChapters: 3 }), true);
+    assert.equal(isArcSteeringFresh({ arcEval: loaded, latestChapterNumber: 15, maxAgeChapters: 3 }), true);
+    assert.equal(isArcSteeringFresh({ arcEval: loaded, latestChapterNumber: 16, maxAgeChapters: 3 }), false);
+
+    // l1-only arc result is treated as stale when full audit is required
+    const l1OnlyLoaded = { ...loaded, result: { ...loaded.result, mode: "l1-only" } };
+    assert.equal(isArcSteeringFresh({ arcEval: l1OnlyLoaded, latestChapterNumber: 13, maxAgeChapters: 3 }), false);
+    assert.equal(
+      isArcSteeringFresh({ arcEval: l1OnlyLoaded, latestChapterNumber: 13, maxAgeChapters: 3, requireFullAudit: false }),
+      true,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("buildPreWriteContext merges author guidance and arc steering brief cleanly", () => {
+  assert.equal(buildPreWriteContext({}), undefined);
+  assert.equal(buildPreWriteContext({ userContext: "本章先吃热饭" }), "本章先吃热饭");
+  const merged = buildPreWriteContext({
+    userContext: "本章切万斯视角",
+    arcSteeringBrief: "# 写前弧光纠偏单\n1. 停用三号楼",
+  });
+  assert.match(merged, /本轮作者最高优先级指导/);
+  assert.match(merged, /本章切万斯视角/);
+  assert.match(merged, /跨章弧光写前纠偏/);
+  assert.match(merged, /停用三号楼/);
 });
