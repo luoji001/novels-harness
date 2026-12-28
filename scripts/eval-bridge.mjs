@@ -75,6 +75,16 @@ export function readBookMeta(novelsDir, bookId) {
   }
 }
 
+export function resolveBookEvalProfile(novelsDir, bookId, explicitProfile) {
+  if (explicitProfile && explicitProfile.trim() && explicitProfile.trim() !== "auto") {
+    return explicitProfile.trim();
+  }
+  if (!bookId) return undefined;
+  const meta = readBookMeta(novelsDir, bookId);
+  const declared = typeof meta?.evalProfile === "string" ? meta.evalProfile.trim() : "";
+  return declared && declared !== "auto" ? declared : undefined;
+}
+
 export function readChapterIndex(novelsDir, bookId) {
   const p = join(resolve(novelsDir), "works", bookId, "source", "chapters", "index.json");
   if (!existsSync(p)) return [];
@@ -124,8 +134,8 @@ export function buildWordLimitSlimBrief({
     ? (redlineEnd >= 0 ? reviseBriefMarkdown.slice(redlineIdx, redlineEnd) : reviseBriefMarkdown.slice(redlineIdx)).trim()
     : "";
   const parts = [
-    `当前本章成稿仍有 ${currentWords} 字，超出本书上限 ${maxWords} 字。请在【不丢失任何已修复事实、不破坏跨章时间线与伏笔、不降低冲突与钩子力度】的前提下做紧凑瘦身，将正文精准压实至 ${target}–${maxWords} 字（严禁超过 ${maxWords} 字）。`,
-    "瘦身手段：删去重复解释、慢动作过渡和多余技术修饰词，优先用短句、对话交锋与硬数字推进节奏。",
+    `当前本章成稿仍有 ${currentWords} 字，超出本书上限 ${maxWords} 字。请在【不丢失任何已修复事实、不破坏跨章时间线与伏笔、不削弱冲突张力与章末牵引力】的前提下做紧凑瘦身，将正文精准压实至 ${target}–${maxWords} 字（严禁超过 ${maxWords} 字）。`,
+    "瘦身手段：删去重复解释、慢动作过渡和冗余说明腔，保持贴合本书 `style_guide.md` 的动作细节、对话气口与叙事节奏。",
   ];
   if (redlineSection) {
     parts.push(`以下改稿红线亮点必须原味保留，严禁删除或磨平：\n${redlineSection}`);
@@ -215,7 +225,7 @@ export function buildEvalReviseBrief({
   ];
   if (targetWords || maxWords) {
     sections.push(
-      `【硬性字数约束】请将本章最终成稿严格控制在 ${maxWords ? `不超过 ${maxWords} 字（目标约 ${targetWords ?? maxWords} 字）` : `约 ${targetWords} 字`}，通过砍掉冗余铺陈、学术黑话和重复列举实现紧凑爽快的手机端阅读节奏。`,
+      `【硬性字数约束】请将本章最终成稿严格控制在 ${maxWords ? `不超过 ${maxWords} 字（目标约 ${targetWords ?? maxWords} 字）` : `约 ${targetWords} 字`}，通过砍掉冗余铺陈、解释腔和重复列举实现紧实利落、贴合本书文风的阅读节奏。`,
     );
   }
   if (extraGuidance?.trim()) {

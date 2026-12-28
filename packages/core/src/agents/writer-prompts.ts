@@ -21,6 +21,7 @@ export function buildWriterSystemPrompt(
         lengthContract(resolvedLength, "en"),
         narrativePersonContract(bookRules, "en"),
         protagonistContract(bookRules, "en"),
+        forbiddenTermsContract(bookRules, "en"),
         authorityBlock("Book rules", bookRulesBody),
         authorityBlock("Style guide", styleGuide),
       ]
@@ -30,6 +31,7 @@ export function buildWriterSystemPrompt(
         lengthContract(resolvedLength, "zh"),
         narrativePersonContract(bookRules, "zh"),
         protagonistContract(bookRules, "zh"),
+        forbiddenTermsContract(bookRules, "zh"),
         authorityBlock("本书规则", bookRulesBody),
         authorityBlock("文风指南", styleGuide),
       ];
@@ -67,6 +69,14 @@ function protagonistContract(bookRules: BookRules | null, language: "zh" | "en")
   return language === "en"
     ? `## Protagonist authority\nName: ${protagonist.name}\nPersonality: ${locks || "(none)"}\nBehavioral constraints: ${boundaries || "(none)"}\nBook prohibitions: ${prohibitions || "(none)"}`
     : `## 主角权威\n名字：${protagonist.name}\n性格锁：${locks || "（无）"}\n行为约束：${boundaries || "（无）"}\n本书禁忌：${prohibitions || "（无）"}`;
+}
+
+function forbiddenTermsContract(bookRules: BookRules | null, language: "zh" | "en"): string {
+  const terms = bookRules?.forbiddenTerms?.filter((t) => t.trim().length > 0);
+  if (!terms || terms.length === 0) return "";
+  return language === "en"
+    ? `## Explicit forbidden terms\nNever include these exact terms in prose or titles: ${terms.join(", ")}`
+    : `## 本书显式禁用词\n正文与章节标题严禁出现以下精确专名或禁词：${terms.join("、")}`;
 }
 
 function authorityBlock(title: string, body: string | undefined): string {

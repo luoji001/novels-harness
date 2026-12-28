@@ -24,6 +24,7 @@ export const BookConfigSchema = z.object({
   title: z.string().min(1),
   platform: PlatformSchema,
   genre: GenreSchema,
+  evalProfile: z.string().trim().min(1).optional(),
   status: BookStatusSchema,
   targetChapters: z.number().int().min(1),
   chapterWordCount: z.number().int().min(1),

@@ -17,6 +17,7 @@ export const BookRulesSchema = z.object({
   genreLock: GenreLockSchema,
   narrativePerson: z.string().trim().min(1).optional(),
   prohibitions: z.array(z.string()),
+  forbiddenTerms: z.array(z.string().trim().min(1)).optional(),
   enableFullCastTracking: z.boolean(),
   fanficMode: z.string().trim().min(1).optional(),
   allowedDeviations: z.array(z.string()),

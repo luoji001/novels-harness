@@ -5,7 +5,7 @@
 
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getLatestChapterNumber, runEvalArc } from "./eval-bridge.mjs";
+import { getLatestChapterNumber, resolveBookEvalProfile, runEvalArc } from "./eval-bridge.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..");
@@ -52,8 +52,9 @@ async function main() {
 
   const latest = getLatestChapterNumber(opts.dir, opts.book);
   const toChapter = opts.to ?? (latest > 0 ? latest : undefined);
+  const effectiveProfile = resolveBookEvalProfile(opts.dir, opts.book, opts.profile);
   console.log(
-    `[eval:arc] 启动区间弧光体检: ${opts.book} | 截止第 ${toChapter ?? "最新"} 章 | 窗口=${opts.window} | 模式=${opts.l1Only ? "l1-only" : "full"}`,
+    `[eval:arc] 启动区间弧光体检: ${opts.book} | 截止第 ${toChapter ?? "最新"} 章 | 窗口=${opts.window} | 档位=${effectiveProfile ?? "auto"} | 模式=${opts.l1Only ? "l1-only" : "full"}`,
   );
 
   const arc = await runEvalArc({
@@ -64,7 +65,7 @@ async function main() {
     window: opts.window,
     model: opts.model,
     provider: opts.provider,
-    profile: opts.profile,
+    profile: effectiveProfile,
     l1Only: opts.l1Only,
   });
 

@@ -14,6 +14,7 @@ import {
   findFirstPendingProjectionChapter,
   isArcSteeringFresh,
   readSyncedArcEval,
+  resolveBookEvalProfile,
   shouldAllowPublishAfterEval,
 } from "./eval-bridge.mjs";
 
@@ -142,4 +143,22 @@ test("buildPreWriteContext merges author guidance and arc steering brief cleanly
   assert.match(merged, /本章切万斯视角/);
   assert.match(merged, /跨章弧光写前纠偏/);
   assert.match(merged, /停用三号楼/);
+});
+
+test("resolveBookEvalProfile prioritizes explicit CLI profile over book.json evalProfile", () => {
+  const root = mkdtempSync(join(tmpdir(), "eval-profile-bridge-test-"));
+  try {
+    const srcDir = join(root, "works", "工位之外", "source");
+    mkdirSync(srcDir, { recursive: true });
+    writeFileSync(
+      join(srcDir, "book.json"),
+      JSON.stringify({ id: "工位之外", title: "工位之外", evalProfile: "workplace-survival" }),
+    );
+    assert.equal(resolveBookEvalProfile(root, "工位之外", undefined), "workplace-survival");
+    assert.equal(resolveBookEvalProfile(root, "工位之外", "auto"), "workplace-survival");
+    assert.equal(resolveBookEvalProfile(root, "工位之外", "tomato-scifi"), "tomato-scifi");
+    assert.equal(resolveBookEvalProfile(root, "不存在的书", undefined), undefined);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

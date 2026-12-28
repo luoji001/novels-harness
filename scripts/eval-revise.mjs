@@ -21,6 +21,7 @@ import {
   getLatestChapterNumber,
   readBookMeta,
   readSyncedChapterEval,
+  resolveBookEvalProfile,
   runEvalArc,
   runEvalChapter,
   runEvalCompare,
@@ -47,6 +48,7 @@ function parseArgs(argv) {
     evalDir: undefined,
     evalModel: undefined,
     evalProvider: undefined,
+    evalProfile: undefined,
     extraBrief: undefined,
     service: undefined,
     model: undefined,
@@ -71,6 +73,7 @@ function parseArgs(argv) {
     else if (arg === "--eval-dir") opts.evalDir = resolve(next());
     else if (arg === "--eval-model") opts.evalModel = next();
     else if (arg === "--eval-provider") opts.evalProvider = next();
+    else if (arg === "--eval-profile" || arg === "--profile") opts.evalProfile = next();
     else if (arg === "--extra-brief") opts.extraBrief = next();
     else if (arg === "--service") opts.service = next();
     else if (arg === "--model") opts.model = next();
@@ -140,6 +143,7 @@ async function main() {
   }
 
   const bookMeta = readBookMeta(opts.dir, opts.book);
+  const effectiveEvalProfile = resolveBookEvalProfile(opts.dir, opts.book, opts.evalProfile);
   const origFile = findChapterFile(opts.dir, opts.book, opts.chapter);
   if (!origFile) {
     throw new Error(`未找到书籍 "${opts.book}" 第 ${opts.chapter} 章正文文件`);
@@ -178,6 +182,7 @@ async function main() {
         chapterNumber: opts.chapter,
         model: opts.evalModel,
         provider: opts.evalProvider,
+        profile: effectiveEvalProfile,
       });
       console.log(
         `[eval-revise] 初始评测完成 (${currentEval.runId}): ${currentEval.verdict.status} | 总分 ${currentEval.verdict.overallScore}`,
@@ -273,6 +278,7 @@ async function main() {
         chapterNumber: opts.chapter,
         model: opts.evalModel,
         provider: opts.evalProvider,
+        profile: effectiveEvalProfile,
       });
       const fresh = currentEval.result?.l2?.retention?.scores?.freshnessAndVariation;
       console.log(
@@ -296,6 +302,7 @@ async function main() {
           genre: bookMeta.genre,
           model: opts.evalModel,
           provider: opts.evalProvider,
+          profile: effectiveEvalProfile,
         });
         compareSummary = {
           finalWinner: compareOutcome.result.finalWinner,
@@ -343,6 +350,7 @@ async function main() {
         window: opts.arcWindow,
         model: opts.evalModel,
         provider: opts.evalProvider,
+        profile: effectiveEvalProfile,
       });
       console.log(
         `[eval-revise] 区间弧光体检已刷新 (${arc.runId}) -> ${arc.paths.arcSteeringBrief}`,

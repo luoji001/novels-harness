@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 全自动历史架空爽文闭环写作脚本
+ * 全自动中文长篇连载闭环写作脚本
  *
  * 在 InkOS 原生 `write next` 基础上补齐「自动审稿门禁 → 自动返工重写 → 可选语义去 AI 味」闭环：
  *   1. 调用 `inkos write next --count 1 --json` 生成下一章并完成连续性/爽文审稿
@@ -24,6 +24,7 @@ import {
   getLatestChapterNumber,
   isArcSteeringFresh,
   readSyncedArcEval,
+  resolveBookEvalProfile,
   runEvalArc,
   runEvalChapter,
   runEvalCompare,
@@ -51,6 +52,7 @@ function parseArgs(argv) {
     evalDir: undefined,
     evalModel: undefined,
     evalProvider: undefined,
+    evalProfile: undefined,
     maxEvalRevise: 2,
     evalCompare: false,
     publish: false,
@@ -81,6 +83,7 @@ function parseArgs(argv) {
     else if (arg === "--eval-dir") opts.evalDir = resolve(next());
     else if (arg === "--eval-model") opts.evalModel = next();
     else if (arg === "--eval-provider") opts.evalProvider = next();
+    else if (arg === "--eval-profile" || arg === "--profile") opts.evalProfile = next();
     else if (arg === "--max-eval-revise") opts.maxEvalRevise = Number.parseInt(next(), 10);
     else if (arg === "--eval-compare") opts.evalCompare = true;
     else if (arg === "--publish") opts.publish = true;
@@ -112,6 +115,7 @@ function printHelp() {
   --arc-model <slug>   覆盖区间弧光体检模型（默认沿用 --eval-model 或评测系统默认高配模型）
   --eval-dir <path>    评测 Harness 仓库路径（默认: ../information-evaluation）
   --eval-model <slug>  覆盖评测裁判模型（如: gemini-4-neon-medium）
+  --eval-profile <id>  覆盖评测题材档位（默认读取 book.json 中的 evalProfile，未配置时自动识别）
   --max-eval-revise <n> 外部评测未通过时的最大自动返修轮次（默认: 2）
   --eval-compare       触发外部评测返修后，追加 AB/BA 正反双序盲评验证未退化
   --deslop             每章定稿前额外跑一轮 anti-detect 语义去 AI 味（默认关闭以省 token）
@@ -228,10 +232,11 @@ async function main() {
   const effectiveMaxWords = opts.maxWords ?? bookLengthConfig.maxChapterLength;
   const effectiveTargetWords = opts.words ?? bookLengthConfig.chapterWordCount ?? 2800;
   const effectiveEvalArc = opts.evalArc ?? opts.evalGate;
+  const effectiveEvalProfile = resolveBookEvalProfile(opts.dir, opts.book, opts.evalProfile);
 
   console.log(`[auto-shuangwen] 工作区: ${opts.dir}`);
   console.log(
-    `[auto-shuangwen] 目标连写: ${opts.count} 章 | 最大自动返工: ${opts.maxRevise} 轮 | 超长瘦身门禁: ${effectiveMaxWords ? `${effectiveMaxWords} 字` : "关"} | 独立评测门禁: ${opts.evalGate ? `开(最多${opts.maxEvalRevise}轮)` : "关"} | 写前弧光纠偏: ${effectiveEvalArc ? `开(每${opts.arcEvery}章/窗${opts.arcWindow})` : "关"} | 自动去AI味: ${opts.deslop ? "开" : "关"}`,
+    `[auto-shuangwen] 目标连写: ${opts.count} 章 | 最大自动返工: ${opts.maxRevise} 轮 | 超长瘦身门禁: ${effectiveMaxWords ? `${effectiveMaxWords} 字` : "关"} | 独立评测门禁: ${opts.evalGate ? `开(最多${opts.maxEvalRevise}轮, profile=${effectiveEvalProfile ?? "auto"})` : "关"} | 写前弧光纠偏: ${effectiveEvalArc ? `开(每${opts.arcEvery}章/窗${opts.arcWindow})` : "关"} | 自动去AI味: ${opts.deslop ? "开" : "关"}`,
   );
 
   for (let i = 1; i <= opts.count; i += 1) {
@@ -262,6 +267,7 @@ async function main() {
                 window: opts.arcWindow,
                 model: opts.arcModel ?? opts.evalModel,
                 provider: opts.evalProvider,
+                profile: effectiveEvalProfile,
               });
               console.log(
                 `[auto-shuangwen] 区间弧光体检完成 (${arcEval.runId}): 第 ${arcEval.result.fromChapter}–${arcEval.result.toChapter} 章 | 综合=${arcEval.result.audit?.scores?.overall ?? "-"} | 已同步 ${arcEval.paths.arcSteeringBrief}`,
@@ -318,7 +324,7 @@ async function main() {
     for (let round = 1; round <= opts.maxRevise && currentIssues.length > 0; round += 1) {
       console.log(`[第${chapter.chapterNumber}章] 触发自动返工第 ${round}/${opts.maxRevise} 轮（mode: rewrite）...`);
       const reviseBrief = [
-        "请严格修复以下审稿发现的实质问题，同时保持本书既定题材与世界观质感、数值前后一致、爽点兑现与章末钩子：",
+        "请严格修复以下审稿发现的实质问题，同时严格遵循本书 `book_rules.md` 与 `style_guide.md` 定义的题材质感、量化台账自洽、叙事节拍与章末牵引力：",
         ...currentIssues.map((it) => `- [${it.code}] ${it.summary}`),
       ].join("\n");
 
@@ -347,8 +353,8 @@ async function main() {
       const slimBrief = [
         `本章当前 ${currentWordCount} 字，显著超出上限 ${effectiveMaxWords} 字。请在完整保留所有已定核心剧情事实、时间线、关键数值、人物立场与章末钩子的前提下，大幅瘦身精简至约 ${effectiveTargetWords} 字（严禁超过 ${effectiveMaxWords} 字）：`,
         "1. 删去重复复述前文背景的段落、流程化过渡废话和冗长内心独白；",
-        "2. 砍掉大段对着屏幕念报表/念技术原理的学术腔，把生僻专业术语改成普通读者一眼看懂的大白话、钱与时间对比或生动比喻；",
-        "3. 强化短句快对话与人物动作神态，保持手机端短段落爽快阅读节奏。",
+        "2. 砍掉大段对着屏幕念报表/念原理的解释腔或周报腔，把生僻专业术语改成贴合角色身份的大白话、具体利害后果或生活化细节；",
+        "3. 强化人物动作神态与潜台词对话，保持紧实利落、贴合本书 `style_guide.md` 的阅读节奏。",
       ].join("\n");
       const slimArgs = [...globalFlags, "revise"];
       if (opts.book) slimArgs.push(opts.book);
@@ -393,7 +399,7 @@ async function main() {
         "--mode",
         "anti-detect",
         "--brief",
-        "清理总结腔、翻译腔、违和套话与高频 AI 腔，强化贴合本书题材的对话气口和短句爽感节奏，严禁改动剧情事实与数值。",
+        "清理总结腔、翻译腔、违和套话与高频 AI 腔，强化贴合本书 `style_guide.md` 的对话气口、画面细节与自然节奏，严禁改动剧情事实与数值。",
         "--json",
       );
       const deslopped = await runInkOS(deslopArgs, opts.dir);
@@ -440,6 +446,7 @@ async function main() {
           chapterNumber: chapter.chapterNumber,
           model: opts.evalModel,
           provider: opts.evalProvider,
+          profile: effectiveEvalProfile,
         });
         console.log(`[第${chapter.chapterNumber}章] 外部评测完成 (${evalResult.runId}): ${formatEvalLine(evalResult)}`);
 
@@ -507,6 +514,7 @@ async function main() {
             chapterNumber: chapter.chapterNumber,
             model: opts.evalModel,
             provider: opts.evalProvider,
+            profile: effectiveEvalProfile,
           });
           console.log(`[第${chapter.chapterNumber}章] 外评复检结果 (${evalResult.runId}): ${formatEvalLine(evalResult)}`);
         }
@@ -525,6 +533,7 @@ async function main() {
               genre: bookLengthConfig.genre,
               model: opts.evalModel,
               provider: opts.evalProvider,
+              profile: effectiveEvalProfile,
             });
             console.log(
               `[第${chapter.chapterNumber}章] AB/BA 双盲对比: winner=${compareOutcome.result.finalWinner} | 正反一致=${compareOutcome.result.consistentAcrossOrders} | 退化判定=${compareOutcome.regressed ? "是(警告)" : "否"} | 报告: ${compareOutcome.paths.compareMd}`,
