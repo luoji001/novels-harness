@@ -1,4 +1,4 @@
-import type { BookConfig } from "../models/book.js";
+import { DEFAULT_WRITING_MODE, type BookConfig } from "../models/book.js";
 import type { BookRules } from "../models/book-rules.js";
 import type { LengthSpec } from "../models/length-governance.js";
 import { buildLengthSpec } from "../utils/length-metrics.js";
@@ -18,6 +18,7 @@ export function buildWriterSystemPrompt(
     ? [
         `Write one chapter for the active ${book.genre} Work on ${book.platform} using the activated professional Skills.`,
         governedContract("en"),
+        writingModeContract(book.writingMode, "en"),
         lengthContract(resolvedLength, "en"),
         narrativePersonContract(bookRules, "en"),
         protagonistContract(bookRules, "en"),
@@ -28,6 +29,7 @@ export function buildWriterSystemPrompt(
     : [
         `按已激活的专业 Skill 为当前${book.genre}作品写一章。平台：${book.platform}。`,
         governedContract("zh"),
+        writingModeContract(book.writingMode, "zh"),
         lengthContract(resolvedLength, "zh"),
         narrativePersonContract(bookRules, "zh"),
         protagonistContract(bookRules, "zh"),
@@ -44,6 +46,14 @@ function governedContract(language: "zh" | "en"): string {
 The current user instruction and chapter memo govern this chapter. Established facts, explicit prohibitions, selected context, and real hook ids remain binding. The outline is a fallback only when it does not conflict with higher authority. Satisfy every populated memo requirement in the prose; do not duplicate or rename an existing narrative promise.`
     : `## 权威顺序
 当前用户指令和 chapter memo 决定本章任务；既成事实、显式禁令、已选上下文和真实 hook id 必须保留。卷纲仅在无冲突时作为兜底。memo 已填写的每项要求都要在正文落地，不要为同一承诺重复开 hook，也不要改名既有叙事承诺。`;
+}
+
+function writingModeContract(writingMode: BookConfig["writingMode"], language: "zh" | "en"): string {
+  const effective = writingMode ?? DEFAULT_WRITING_MODE;
+  if (effective !== "discovery") return "";
+  return language === "en"
+    ? "## Discovery mode (daily-idea weaving)\nThis Work grows organically from fresh daily observations and ideas (story/daily_ideas.md and current instructions) braided with established state and active hooks. Keep character choices authentic to the present scene; do not force characters toward pre-scripted future endings."
+    : "## 创作模式：每日灵感串联（discovery）\n本书采用开放生长写法：以作者当日的新鲜灵感碎片（`story/daily_ideas.md` 与当前指令）结合既成事实、人物当下处境和已有活跃线头自然长出本章，严禁为了迎合预设套路而硬拐人物命运。";
 }
 
 function lengthContract(spec: LengthSpec, language: "zh" | "en"): string {

@@ -4,12 +4,15 @@ import { createInterface } from "node:readline";
 import { join, resolve } from "node:path";
 import {
   createBookFoundationTool,
+  DailyIdeaSourceSchema,
+  DEFAULT_WRITING_MODE,
   deriveBookIdFromTitle,
   executeExplicitCapabilityTool,
   PlatformSchema,
   PipelineRunner,
   StateManager,
   workDirectory,
+  WritingModeSchema,
   type BookConfig,
 } from "@actalk/inkos-core";
 import {
@@ -38,6 +41,9 @@ bookCommand
   .option("--target-chapters <n>", "Target chapter count", "200")
   .option("--chapter-words <n>", "Words per chapter", "3000")
   .option("--brief <path>", "Path to creative brief file (.md/.txt) — Architect builds from your ideas instead of generating from scratch")
+  .option("--writing-mode <mode>", "Writing mode: discovery (default, daily-idea weaving) or outline", DEFAULT_WRITING_MODE)
+  .option("--daily-idea-source <source>", "Daily idea source: manual (default) or aihot (auto-sync AIHOT before chapters)")
+  .option("--eval-profile <profile>", "Explicit evaluation rubric profile ID (e.g. workplace-survival)")
   .option("--lang <language>", "Writing language: zh (Chinese) or en (English). Defaults from genre.")
   .option("--json", "Output JSON")
   .action(async (opts) => {
@@ -61,11 +67,17 @@ bookCommand
 
       const config = await loadConfig();
       const now = new Date().toISOString();
+      const writingMode = WritingModeSchema.parse(opts.writingMode ?? DEFAULT_WRITING_MODE);
+      const dailyIdeaSource = opts.dailyIdeaSource ? DailyIdeaSourceSchema.parse(opts.dailyIdeaSource) : undefined;
+      const evalProfile = opts.evalProfile?.trim() || undefined;
       const book: BookConfig = {
         id: bookId,
         title: opts.title,
         platform: PlatformSchema.parse(opts.platform ?? "other"),
         genre: opts.genre,
+        ...(evalProfile ? { evalProfile } : {}),
+        writingMode,
+        ...(dailyIdeaSource ? { dailyIdeaSource } : {}),
         status: "outlining",
         targetChapters: parseInt(opts.targetChapters, 10),
         chapterWordCount: parseInt(opts.chapterWords, 10),
@@ -94,6 +106,9 @@ bookCommand
               title: book.title,
               genre: book.genre,
               platform: book.platform,
+              ...(book.evalProfile ? { evalProfile: book.evalProfile } : {}),
+              writingMode: book.writingMode,
+              ...(book.dailyIdeaSource ? { dailyIdeaSource: book.dailyIdeaSource } : {}),
               language: book.language,
               targetChapters: book.targetChapters,
               chapterWordCount: book.chapterWordCount,
@@ -106,6 +121,9 @@ bookCommand
           title: book.title,
           genre: book.genre,
           platform: book.platform,
+          ...(book.evalProfile ? { evalProfile: book.evalProfile } : {}),
+          writingMode: book.writingMode,
+          ...(book.dailyIdeaSource ? { dailyIdeaSource: book.dailyIdeaSource } : {}),
           language: book.language,
           targetChapters: book.targetChapters,
           chapterWordCount: book.chapterWordCount,
@@ -118,6 +136,9 @@ bookCommand
           title: book.title,
           genre: book.genre,
           platform: book.platform,
+          writingMode: book.writingMode,
+          ...(book.dailyIdeaSource ? { dailyIdeaSource: book.dailyIdeaSource } : {}),
+          ...(book.evalProfile ? { evalProfile: book.evalProfile } : {}),
           location: `works/${bookId}/source/`,
           nextStep: `inkos write next ${bookId}`,
         }, null, 2));
@@ -145,6 +166,9 @@ bookCommand
   .option("--chapter-words <n>", "Words per chapter")
   .option("--target-chapters <n>", "Target chapter count")
   .option("--status <status>", "Book status (outlining/active/paused/completed)")
+  .option("--writing-mode <mode>", "Writing mode: discovery (default, daily-idea weaving) or outline")
+  .option("--daily-idea-source <source>", "Daily idea source: manual or aihot")
+  .option("--eval-profile <profile>", "Explicit evaluation rubric profile ID (e.g. workplace-survival)")
   .option("--lang <language>", "Writing language: zh or en")
   .option("--json", "Output JSON")
   .action(async (bookIdArg: string | undefined, opts) => {
@@ -158,6 +182,9 @@ bookCommand
       if (opts.chapterWords) updates.chapterWordCount = parseInt(opts.chapterWords, 10);
       if (opts.targetChapters) updates.targetChapters = parseInt(opts.targetChapters, 10);
       if (opts.status) updates.status = opts.status;
+      if (opts.writingMode) updates.writingMode = WritingModeSchema.parse(opts.writingMode);
+      if (opts.dailyIdeaSource) updates.dailyIdeaSource = DailyIdeaSourceSchema.parse(opts.dailyIdeaSource);
+      if (opts.evalProfile) updates.evalProfile = String(opts.evalProfile).trim();
       if (opts.lang) updates.language = opts.lang;
 
       if (Object.keys(updates).length === 0) {
@@ -168,6 +195,9 @@ bookCommand
           log(`  Words/chapter: ${book.chapterWordCount}`);
           log(`  Target chapters: ${book.targetChapters}`);
           log(`  Status: ${book.status}`);
+          log(`  Writing mode: ${book.writingMode ?? DEFAULT_WRITING_MODE}`);
+          if (book.dailyIdeaSource) log(`  Daily idea source: ${book.dailyIdeaSource}`);
+          if (book.evalProfile) log(`  Eval profile: ${book.evalProfile}`);
           log(`  Genre: ${book.genre} | Platform: ${book.platform}`);
         }
         return;

@@ -1,5 +1,5 @@
 import { BaseAgent } from "./base.js";
-import type { BookConfig, FanficMode } from "../models/book.js";
+import { DEFAULT_WRITING_MODE, type BookConfig, type FanficMode } from "../models/book.js";
 import { join } from "node:path";
 import { readdir } from "node:fs/promises";
 import { renderHooksProjection } from "../state/state-projections.js";
@@ -133,12 +133,18 @@ ${reviseFrom.userFeedback || "（无）"}
     readonly language: "zh" | "en";
   }): string {
     const { book, contextBlock, reviewFeedbackBlock, language } = params;
+    const effectiveMode = book.writingMode ?? DEFAULT_WRITING_MODE;
+    const modeNote = effectiveMode === "discovery"
+      ? (language === "en"
+          ? "\n\n## Discovery mode (open sandbox)\nThis Work uses discovery (gardener / daily-idea weaving) mode. Build a vivid world stage, grounded starting character states, and live opening tensions—do NOT pre-script rigid chapter-by-chapter endings or spoil future character fates in volume_map or pending_hooks; keep phase directions open so daily ideas can grow organically."
+          : "\n\n## 创作模式：园丁/每日灵感串联（discovery 开放沙盘）\n本书采用开放生长模式：重点搭实世界舞台、人物初始处境与开局活矛盾；`volume_map` 与 `pending_hooks` 只写开放式主题方向与初始悬念，严禁提前剧透或写死“第几章谁必离职/谁必暴雷/第100章固定结局”，为作者每天的新灵感留足自然生长空间。")
+      : "";
     const metadata = language === "en"
-      ? `Platform: ${book.platform}\nGenre: ${book.genre}\nTarget chapters: ${book.targetChapters}\nChapter length: ${book.chapterWordCount}\nTitle: ${book.title}`
-      : `平台：${book.platform}\n题材：${book.genre}\n目标章数：${book.targetChapters}\n每章字数：${book.chapterWordCount}\n标题：${book.title}`;
+      ? `Platform: ${book.platform}\nGenre: ${book.genre}\nWriting mode: ${effectiveMode}\nTarget chapters: ${book.targetChapters}\nChapter length: ${book.chapterWordCount}\nTitle: ${book.title}`
+      : `平台：${book.platform}\n题材：${book.genre}\n创作模式：${effectiveMode}\n目标章数：${book.targetChapters}\n每章字数：${book.chapterWordCount}\n标题：${book.title}`;
     return language === "en"
-      ? `Create the Work foundation using the activated professional Skills and supplied authority.${contextBlock}${reviewFeedbackBlock}\n\n## Work metadata\n${metadata}\n\nSubmit readable foundation artifacts and the small structured rules surface through the required tools.`
-      : `按已激活的专业 Skill 和输入权威生成作品基础设定。${contextBlock}${reviewFeedbackBlock}\n\n## 作品元信息\n${metadata}\n\n通过指定工具提交可读基础资产和少量结构化规则。`;
+      ? `Create the Work foundation using the activated professional Skills and supplied authority.${contextBlock}${reviewFeedbackBlock}${modeNote}\n\n## Work metadata\n${metadata}\n\nSubmit readable foundation artifacts and the small structured rules surface through the required tools.`
+      : `按已激活的专业 Skill 和输入权威生成作品基础设定。${contextBlock}${reviewFeedbackBlock}${modeNote}\n\n## 作品元信息\n${metadata}\n\n通过指定工具提交可读基础资产和少量结构化规则。`;
   }
   async writeFoundationFiles(
     bookDir: string,

@@ -4,7 +4,7 @@ import { BaseAgent } from "./base.js";
 import { SemanticContextCompilerAgent } from "./semantic-context-compiler.js";
 import type { ContextFragment } from "../harness/context-compiler.js";
 import { semanticInputBudget, splitTextByEstimatedTokens } from "../llm/semantic-input.js";
-import type { BookConfig } from "../models/book.js";
+import { DEFAULT_WRITING_MODE, type BookConfig } from "../models/book.js";
 import {
   ContextPackageSchema,
   type ChapterTrace,
@@ -98,6 +98,8 @@ export async function composeGovernedChapter(input: ComposeChapterInput): Promis
     input.book.language,
     input.outlineSectionSelector,
     input.memorySemanticSelector,
+    undefined,
+    input.book.writingMode,
   );
   const referenceContext = await loadReferenceContext(input);
   return persistComposedContext(input, baseContext, referenceContext);
@@ -322,10 +324,10 @@ export class ComposerAgent extends BaseAgent {
     };
     if (contextBudget && !input.outlineSectionSelector && !input.memorySemanticSelector) {
       const reference = await loadReferenceContext(configured);
-      const complete = await this.completeContextWithinBudget(input.bookDir, input.plan, input.book.language, contextBudget, reference.entries);
+      const complete = await this.completeContextWithinBudget(input.bookDir, input.plan, input.book.language, contextBudget, reference.entries, undefined, input.book.writingMode);
       if (complete) return persistComposedContext(configured, complete, reference);
       const selected = await collectSelectedContext(join(input.bookDir, "story"), input.plan, input.book.language,
-        configured.outlineSectionSelector, configured.memorySemanticSelector);
+        configured.outlineSectionSelector, configured.memorySemanticSelector, undefined, input.book.writingMode);
       return persistComposedContext(configured, selected, reference);
     }
     return composeGovernedChapter(configured);
@@ -337,6 +339,7 @@ export class ComposerAgent extends BaseAgent {
     readonly goal: string;
     readonly checkpointChapter?: number;
     readonly language: "zh" | "en";
+    readonly writingMode?: BookConfig["writingMode"];
     readonly contextBudget?: ContextBudget;
   }): Promise<ContextPackage> {
     const plan: PlanChapterOutput = {
@@ -352,7 +355,7 @@ export class ComposerAgent extends BaseAgent {
       plannerInputs: [],
     };
     const budget = input.contextBudget ?? contextBudgetFromClient(this.ctx.client);
-    const complete = budget ? await this.completeContextWithinBudget(input.bookDir, plan, input.language, budget, [], input.checkpointChapter) : undefined;
+    const complete = budget ? await this.completeContextWithinBudget(input.bookDir, plan, input.language, budget, [], input.checkpointChapter, input.writingMode) : undefined;
     const selected = complete ?? await collectSelectedContext(
       join(input.bookDir, "story"),
       plan,
@@ -360,6 +363,7 @@ export class ComposerAgent extends BaseAgent {
       (request) => this.selectOutlineSections(request),
       (request) => this.selectMemoryCandidates(request),
       input.checkpointChapter,
+      input.writingMode,
     );
     return ContextPackageSchema.parse({
       chapter: input.chapterNumber,
@@ -370,6 +374,7 @@ export class ComposerAgent extends BaseAgent {
   private async completeContextWithinBudget(
     bookDir: string, plan: PlanChapterOutput, language: "zh" | "en", budget: ContextBudget,
     references: ContextPackage["selectedContext"] = [], checkpointChapter?: number,
+    writingMode?: BookConfig["writingMode"],
   ): Promise<Awaited<ReturnType<typeof collectSelectedContext>> | undefined> {
     // Reserve the other half for the consumer's instructions, methods, current
     // manuscript and protocol. This is a context allocation, not a prose limit.
@@ -377,7 +382,7 @@ export class ComposerAgent extends BaseAgent {
     if (contextAllowance <= 0) return undefined;
     const complete = await collectSelectedContext(join(bookDir, "story"), plan, language,
       async request => request.candidates.map(candidate => candidate.source),
-      async request => request.candidates.map(candidate => candidate.id), checkpointChapter);
+      async request => request.candidates.map(candidate => candidate.id), checkpointChapter, writingMode);
     const tokens = estimateSelectedContextTokens([...complete.entries, ...references]);
     if (tokens > contextAllowance) return undefined;
     recordExecutionEvidence("context-selection", {scope:"story_context",mode:"complete",estimatedTokens:tokens,budgetTokens:contextAllowance,
@@ -597,6 +602,7 @@ async function collectSelectedContext(
   outlineSectionSelector?: OutlineSectionSelector,
   memorySemanticSelector?: MemorySemanticSelector,
   checkpointChapter?: number,
+  writingMode?: BookConfig["writingMode"],
 ): Promise<{
   readonly entries: ContextPackage["selectedContext"];
   readonly retrievalTrace: MemoryRetrievalTrace;
@@ -620,11 +626,20 @@ async function collectSelectedContext(
           protection: "protected" as const,
         }];
 
+    const effectiveMode = writingMode ?? DEFAULT_WRITING_MODE;
     const entries = await Promise.all([
       maybeContextSource(
         storyDir,
         "current_focus.md",
         "Current task focus for this chapter.",
+        "protected",
+      ),
+      maybeContextSource(
+        storyDir,
+        "daily_ideas.md",
+        effectiveMode === "discovery"
+          ? "Author's live daily inspiration fragments — primary creative seeds to weave with established state and open hooks in discovery mode."
+          : "Author's supplementary daily inspiration notes for optional organic weaving.",
         "protected",
       ),
       maybeContextSource(
@@ -646,6 +661,9 @@ async function collectSelectedContext(
       language,
       selector: outlineSectionSelector, checkpointChapter,
     });
+    const volumeMapReason = effectiveMode === "discovery"
+      ? "Open discovery compass / living tension pool (NOT a rigid plot script; never force predetermined outcomes over daily ideas and live character choices)."
+      : "Anchor the default planning node for this chapter.";
     const outlineEntries = [
       ...await maybeOutlineSectionSources(
         storyDir,
@@ -659,7 +677,7 @@ async function collectSelectedContext(
       ...await maybeOutlineSectionSources(
         storyDir,
         "outline/volume_map.md",
-      "Anchor the default planning node for this chapter.",
+      volumeMapReason,
       plan,
       "volume-map",
       language,

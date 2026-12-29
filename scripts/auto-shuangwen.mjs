@@ -16,6 +16,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
+import { appendDailyIdea } from "./idea.mjs";
+import { syncAihotForBook } from "./aihot-scifi-sync.mjs";
 import {
   buildEvalReviseBrief,
   buildPreWriteContext,
@@ -60,6 +62,9 @@ function parseArgs(argv) {
     service: undefined,
     model: undefined,
     context: undefined,
+    idea: undefined,
+    syncAihot: undefined, // 未显式指定时，按 book.json 的 dailyIdeaSource === "aihot" 自动启用
+    aihotModel: undefined,
     help: false,
   };
 
@@ -92,6 +97,10 @@ function parseArgs(argv) {
     else if (arg === "--service") opts.service = next();
     else if (arg === "--model") opts.model = next();
     else if (arg === "--context") opts.context = next();
+    else if (arg === "--idea") opts.idea = next();
+    else if (arg === "--sync-aihot") opts.syncAihot = true;
+    else if (arg === "--no-sync-aihot") opts.syncAihot = false;
+    else if (arg === "--aihot-model") opts.aihotModel = next();
     else throw new Error(`未知参数: ${arg}`);
   }
   return opts;
@@ -124,6 +133,10 @@ function printHelp() {
   --service <id>       临时覆盖模型服务（如 google）
   --model <id>         临时覆盖模型（如 gemini-2.5-pro / gemini-3.1-pro-preview）
   --context <text>     本次批量写作的额外创作指导
+  --idea <text>        记录一条当日灵感碎片到 story/daily_ideas.md，并作为本章最高优先级串联种子注入
+  --sync-aihot         显式开启章前自动拉取 AIHOT 最新资讯增量写入 story/daily_ideas.md（dailyIdeaSource=aihot 的书籍默认自动开启）
+  --no-sync-aihot      跳过章前 AIHOT 自动拉取
+  --aihot-model <slug> 覆盖 AIHOT 脱敏提炼模型（默认沿用 --eval-model 或 gemini-4-neon-medium）
   -h, --help           显示帮助
 
 示例:
@@ -233,14 +246,53 @@ async function main() {
   const effectiveTargetWords = opts.words ?? bookLengthConfig.chapterWordCount ?? 2800;
   const effectiveEvalArc = opts.evalArc ?? opts.evalGate;
   const effectiveEvalProfile = resolveBookEvalProfile(opts.dir, opts.book, opts.evalProfile);
+  const writingMode = bookLengthConfig.writingMode ?? "discovery";
+  const dailyIdeaSource = bookLengthConfig.dailyIdeaSource ?? "manual";
+  const effectiveSyncAihot = opts.syncAihot ?? (dailyIdeaSource === "aihot");
+
+  if (opts.idea?.trim()) {
+    if (!opts.book) throw new Error("使用 --idea 时请通过 --book 指定书籍 ID");
+    const savedIdea = appendDailyIdea({
+      novelsDir: opts.dir,
+      bookId: opts.book,
+      content: opts.idea.trim(),
+      tag: "当章灵感",
+    });
+    console.log(`[auto-shuangwen] 已将当章灵感记入每日碎片池: ${savedIdea.entry.id} -> ${savedIdea.filePath}`);
+    const ideaPrompt = `【当日新鲜灵感种子（${savedIdea.entry.id}，优先自然融入本章并与已有角色/伏笔串联）】\n${savedIdea.entry.content}`;
+    opts.context = opts.context ? `${opts.context}\n\n${ideaPrompt}` : ideaPrompt;
+  }
 
   console.log(`[auto-shuangwen] 工作区: ${opts.dir}`);
   console.log(
-    `[auto-shuangwen] 目标连写: ${opts.count} 章 | 最大自动返工: ${opts.maxRevise} 轮 | 超长瘦身门禁: ${effectiveMaxWords ? `${effectiveMaxWords} 字` : "关"} | 独立评测门禁: ${opts.evalGate ? `开(最多${opts.maxEvalRevise}轮, profile=${effectiveEvalProfile ?? "auto"})` : "关"} | 写前弧光纠偏: ${effectiveEvalArc ? `开(每${opts.arcEvery}章/窗${opts.arcWindow})` : "关"} | 自动去AI味: ${opts.deslop ? "开" : "关"}`,
+    `[auto-shuangwen] 目标连写: ${opts.count} 章 | 创作模式: ${writingMode} | 灵感来源: ${dailyIdeaSource}${effectiveSyncAihot ? "(章前自动同步AIHOT→daily_ideas.md)" : ""} | 最大自动返工: ${opts.maxRevise} 轮 | 超长瘦身门禁: ${effectiveMaxWords ? `${effectiveMaxWords} 字` : "关"} | 独立评测门禁: ${opts.evalGate ? `开(最多${opts.maxEvalRevise}轮, profile=${effectiveEvalProfile ?? "auto"})` : "关"} | 写前弧光纠偏: ${effectiveEvalArc ? `开(每${opts.arcEvery}章/窗${opts.arcWindow})` : "关"} | 自动去AI味: ${opts.deslop ? "开" : "关"}`,
   );
 
   for (let i = 1; i <= opts.count; i += 1) {
     console.log(`\n========== [${i}/${opts.count}] 开始生成下一章 ==========`);
+    if (effectiveSyncAihot && opts.book) {
+      console.log(`[auto-shuangwen] 章前拉取 AIHOT 最新 AI 资讯并增量更新 daily_ideas.md (book=${opts.book})...`);
+      try {
+        const syncRes = await syncAihotForBook({
+          bookId: opts.book,
+          novelsDir: opts.dir,
+          model: opts.aihotModel ?? opts.evalModel ?? "gemini-4-neon-medium",
+        });
+        if (syncRes.status === "updated") {
+          console.log(
+            `[auto-shuangwen] AIHOT 已更新至 daily_ideas.md | 毫秒标签: ${syncRes.updatedAt} | 新增池条目: ${syncRes.addedIdeaIds.length} | hash=${syncRes.feedHash}`,
+          );
+        } else if (syncRes.status === "unchanged") {
+          console.log(`[auto-shuangwen] AIHOT 内容较上次无变化 (hash=${syncRes.feedHash})，直接沿用现有 daily_ideas.md。`);
+        } else {
+          console.log(`[auto-shuangwen] AIHOT 巡检完成 (${syncRes.status})，继续基于现有 daily_ideas.md 创作。`);
+        }
+      } catch (aihotErr) {
+        console.warn(
+          `[auto-shuangwen] AIHOT 章前同步失败，降级沿用已有 daily_ideas.md: ${aihotErr instanceof Error ? aihotErr.message : String(aihotErr)}`,
+        );
+      }
+    }
     const writeTmpDir = mkdtempSync(join(tmpdir(), "inkos-write-ctx-"));
     let chapters;
     try {

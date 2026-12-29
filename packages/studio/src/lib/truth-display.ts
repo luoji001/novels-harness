@@ -30,6 +30,7 @@ export function roleFromPath(path: string): RoleRef | null {
 // Friendly labels + display order for canonical foundation files. Role cards
 // belong to the character roster rather than this list.
 export const FOUNDATION_FILE_LABELS: Record<string, string> = {
+  "daily_ideas.md": "每日灵感",
   "outline/story_frame.md": "故事基石",
   "outline/volume_map.md": "卷纲规划",
   "current_state.md": "当前状态",
@@ -38,6 +39,7 @@ export const FOUNDATION_FILE_LABELS: Record<string, string> = {
 };
 
 const FOUNDATION_FILE_LABELS_EN: Record<string, string> = {
+  "daily_ideas.md": "Daily Ideas",
   "outline/story_frame.md": "Story Foundation",
   "outline/volume_map.md": "Volume Map",
   "current_state.md": "Current State",
@@ -106,6 +108,7 @@ export function parsePendingHooks(md: string): ReadonlyArray<PendingHook> {
 }
 
 export const FOUNDATION_FILE_ORDER: ReadonlyArray<string> = [
+  "daily_ideas.md",
   "outline/story_frame.md",
   "outline/volume_map.md",
   "book_rules.md",

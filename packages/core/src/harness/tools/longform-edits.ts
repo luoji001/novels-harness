@@ -13,6 +13,7 @@ import { commitAtomicFileSet } from "../../utils/atomic-file-set.js";
 const SAFE_TRUTH_FLAT_FILE_NAMES = new Set([
   "author_intent.md",
   "current_focus.md",
+  "daily_ideas.md",
   "book_rules.md",
   "style_guide.md",
   "parent_canon.md",

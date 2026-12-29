@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { PlayModeSchema, type PlayMode } from "./session.js";
-import { PlatformSchema } from "../models/book.js";
+import { DailyIdeaSourceSchema, PlatformSchema, WritingModeSchema } from "../models/book.js";
 import { StoryNodeSchema } from "../interactive-film/graph-schema.js";
 
 export const ActionSourceSchema = z.enum(["free-text", "button", "slash", "quick-action"]);
@@ -36,6 +36,9 @@ export const CreateBookActionPayloadSchema = z.object({
   title: z.string().min(1).optional(),
   genre: z.string().min(1).optional(),
   platform: PlatformSchema.optional(),
+  evalProfile: z.string().trim().min(1).optional(),
+  writingMode: WritingModeSchema.optional(),
+  dailyIdeaSource: DailyIdeaSourceSchema.optional(),
   language: z.enum(["zh", "en"]).optional(),
   targetChapters: z.number().int().min(1).optional(),
   chapterWordCount: z.number().int().min(1).optional(),

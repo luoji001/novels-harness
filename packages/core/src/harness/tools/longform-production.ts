@@ -10,7 +10,7 @@ import { mergeActivatedSkillGuidance } from "../../skills/activations.js";
 import { runAsWorkflowTrajectory } from "../../llm/agent-trajectory.js";
 import {StateManager} from "../../state/manager.js";
 import type {WorkManifest} from "../contracts.js";
-import type {BookConfig} from "../../models/book.js";
+import { DEFAULT_WRITING_MODE, type BookConfig } from "../../models/book.js";
 
 interface LongformToolOptions {
   readonly activeWork?: {readonly work:WorkManifest;readonly projectRoot:string};
@@ -26,6 +26,9 @@ const BookCreateParams = Type.Object({
   bookId: Type.Optional(Type.String()),
   genre: Type.Optional(Type.String()),
   platform: Type.Optional(Type.String({ minLength: 1 })),
+  evalProfile: Type.Optional(Type.String({ minLength: 1 })),
+  writingMode: Type.Optional(Type.Union([Type.Literal("outline"), Type.Literal("discovery")])),
+  dailyIdeaSource: Type.Optional(Type.Union([Type.Literal("manual"), Type.Literal("aihot")])),
   language: Type.Optional(Type.Union([Type.Literal("zh"), Type.Literal("en")])),
   targetChapters: Type.Optional(Type.Integer({ minimum: 1 })),
   chapterWordCount: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -139,6 +142,9 @@ export function createBookFoundationTool(
           title,
           genre: payload?.genre ?? params.genre ?? existing?.genre ?? "other",
           platform: payload?.platform ?? params.platform ?? existing?.platform ?? "other",
+          evalProfile: payload?.evalProfile ?? params.evalProfile ?? existing?.evalProfile,
+          writingMode: payload?.writingMode ?? params.writingMode ?? existing?.writingMode ?? DEFAULT_WRITING_MODE,
+          dailyIdeaSource: payload?.dailyIdeaSource ?? params.dailyIdeaSource ?? existing?.dailyIdeaSource,
           language,
           status: "outlining",
           targetChapters: payload?.targetChapters ?? params.targetChapters ?? existing?.targetChapters ?? 200,

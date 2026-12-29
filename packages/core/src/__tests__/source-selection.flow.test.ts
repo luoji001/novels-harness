@@ -71,7 +71,7 @@ it('keeps the complete source corpus without a model dependency when it fits, an
     const writer=vi.spyOn(WriterAgent.prototype,'writeChapter').mockRejectedValue(Object.assign(new Error('Writing boundary reached'),{code:'WRITER_BOUNDARY'}));
     await expect(new PipelineRunner({projectRoot:root,client,model:'fixture'}).writeChapters(book.id,1,{startChapterNumber:1})).rejects.toMatchObject({code:'WRITER_BOUNDARY'});
     expect(calls).toBe(5);
-    expect(new Set(writer.mock.calls[0]![0].contextPackage?.selectedContext.map(entry=>entry.source))).toEqual(new Set([...completeSources,'story/current_focus.md','story/author_intent.md']));
+    expect(new Set(writer.mock.calls[0]![0].contextPackage?.selectedContext.map(entry=>entry.source))).toEqual(new Set([...completeSources,'story/current_focus.md','story/author_intent.md','story/daily_ideas.md']));
     const pipelineTrace=JSON.parse(await readFile(join(bookDir,'story/runtime/chapter-0001.trace.json'),'utf8'));
     expect(pipelineTrace.retrieval).toMatchObject({selectionMode:'complete',semanticSelectedIds:[]});
     expect(await state.loadChapterIndex(book.id)).toEqual([]);

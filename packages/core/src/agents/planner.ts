@@ -1,7 +1,7 @@
 import { writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { BaseAgent } from "./base.js";
-import type { BookConfig } from "../models/book.js";
+import { DEFAULT_WRITING_MODE, type BookConfig } from "../models/book.js";
 import type { LengthSpec } from "../models/length-governance.js";
 import { buildLengthSpec } from "../utils/length-metrics.js";
 import {
@@ -55,6 +55,7 @@ export class PlannerAgent extends BaseAgent {
     const taskGoal = [
       input.externalContext,
       seedMaterials.currentFocus,
+      seedMaterials.dailyIdeas,
       seedMaterials.authorIntent,
       seedMaterials.brief,
     ].map((value) => value?.trim()).filter(Boolean).join("\n\n")
@@ -66,6 +67,7 @@ export class PlannerAgent extends BaseAgent {
       chapterNumber: input.chapterNumber,
       goal: taskGoal,
       language: input.book.language,
+      writingMode: input.book.writingMode,
     });
     const contextPackage: ContextPackage = seedMaterials.previousEndingExcerpt
       ? {
@@ -92,6 +94,7 @@ export class PlannerAgent extends BaseAgent {
       contextPackage,
       currentInstruction: input.externalContext,
       language: input.book.language,
+      writingMode: input.book.writingMode,
       lengthSpec,
     });
 
@@ -122,6 +125,7 @@ export class PlannerAgent extends BaseAgent {
     readonly contextPackage: ContextPackage;
     readonly currentInstruction?: string;
     readonly language?: "zh" | "en";
+    readonly writingMode?: BookConfig["writingMode"];
     readonly lengthSpec: LengthSpec;
   }): Promise<ChapterMemo> {
     const language = input.language ?? "zh";
@@ -137,7 +141,7 @@ export class PlannerAgent extends BaseAgent {
       language,
     });
 
-    const systemPrompt = getPlannerMemoSystemPrompt(language);
+    const systemPrompt = getPlannerMemoSystemPrompt(language, input.writingMode ?? DEFAULT_WRITING_MODE);
 
     const { result } = await this.submitStructured(
       [

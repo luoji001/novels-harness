@@ -4,6 +4,7 @@ import { join } from "node:path";
 export interface PlanningSeedMaterials {
   readonly authorIntent: string;
   readonly currentFocus: string;
+  readonly dailyIdeas: string;
   readonly brief: string;
   readonly previousEndingExcerpt?: string;
 }
@@ -58,16 +59,19 @@ export async function loadPlanningSeedMaterials(params: {
   const sourcePaths = {
     authorIntent: join(storyDir, "author_intent.md"),
     currentFocus: join(storyDir, "current_focus.md"),
+    dailyIdeas: join(storyDir, "daily_ideas.md"),
     brief: join(storyDir, "brief.md"),
   } as const;
   const [
     authorIntent,
     currentFocus,
+    dailyIdeas,
     previousEndingExcerpt,
     brief,
   ] = await Promise.all([
     readFileOrDefault(sourcePaths.authorIntent),
     readFileOrDefault(sourcePaths.currentFocus),
+    readFileOrDefault(sourcePaths.dailyIdeas),
     readPreviousEndingExcerpt(params.bookDir, params.chapterNumber),
     readFileOrDefault(sourcePaths.brief),
   ]);
@@ -75,6 +79,7 @@ export async function loadPlanningSeedMaterials(params: {
   return {
     authorIntent,
     currentFocus,
+    dailyIdeas,
     brief,
     previousEndingExcerpt,
   };

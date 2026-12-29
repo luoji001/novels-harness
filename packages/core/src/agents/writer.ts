@@ -461,7 +461,7 @@ export class WriterAgent extends BaseAgent {
     // The user's steering docs (author_intent = long-term direction, current_focus =
     // short-term focus) must land as a prominent, binding block near the top — not
     // buried among generic "evidence" entries where the model treats them as optional.
-    const DIRECTION_SOURCES = new Set(["story/author_intent.md", "story/current_focus.md"]);
+    const DIRECTION_SOURCES = new Set(["story/author_intent.md", "story/current_focus.md", "story/daily_ideas.md"]);
     const directionEntries = params.contextPackage.selectedContext.filter((entry) =>
       DIRECTION_SOURCES.has(entry.source),
     );

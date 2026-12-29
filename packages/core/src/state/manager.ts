@@ -68,6 +68,92 @@ export class StateManager {
       : "# Current Focus\n\n## Active Focus\n\n(Describe what the next 1-3 chapters should prioritize.)\n";
   }
 
+  static formatDailyIdeasStamp(now: Date = new Date()): {
+    readonly date: string;
+    readonly dateTime: string;
+    readonly epochMs: number;
+  } {
+    const date = new Intl.DateTimeFormat("sv-SE", {
+      timeZone: "Asia/Shanghai",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(now);
+    const time = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Shanghai",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    }).format(now);
+    const ms = String(now.getMilliseconds()).padStart(3, "0");
+    return { date, dateTime: `${date} ${time}.${ms}`, epochMs: now.getTime() };
+  }
+
+  static touchDailyIdeasTimestamp(content: string, now: Date = new Date()): string {
+    const { dateTime } = StateManager.formatDailyIdeasStamp(now);
+    const zhLine = `> 最后更新：\`${dateTime}\` <!-- DAILY_IDEAS_UPDATED: ${dateTime} -->`;
+    const enLine = `> Last updated: \`${dateTime}\` <!-- DAILY_IDEAS_UPDATED: ${dateTime} -->`;
+    if (/^>\s*最后更新：.*$/m.test(content)) {
+      return content.replace(/^>\s*最后更新：.*$/m, zhLine);
+    }
+    if (/^>\s*Last updated:.*$/m.test(content)) {
+      return content.replace(/^>\s*Last updated:.*$/m, enLine);
+    }
+    if (/<!--\s*DAILY_IDEAS_UPDATED:.*?-->/.test(content)) {
+      return content.replace(/<!--\s*DAILY_IDEAS_UPDATED:.*?-->/, `<!-- DAILY_IDEAS_UPDATED: ${dateTime} -->`);
+    }
+    if (!content.trim()) return content;
+    if (/^#\s+.*$/m.test(content)) {
+      return content.replace(/^(#\s+.*)$/m, `$1\n\n${zhLine}`);
+    }
+    return `${zhLine}\n\n${content}`;
+  }
+
+  static defaultDailyIdeas(language: "zh" | "en", now: Date = new Date()): string {
+    const { date, dateTime } = StateManager.formatDailyIdeasStamp(now);
+    if (language === "en") {
+      return [
+        "# Daily Inspiration & Discovery Notebook",
+        "",
+        "> Writing mode: `discovery` (gardener / daily-idea weaving)",
+        `> Last updated: \`${dateTime}\` <!-- DAILY_IDEAS_UPDATED: ${dateTime} -->`,
+        "> How to use: Update this file daily as fresh ideas evolve. Capture quick one-liners in the table below or write freeform dated scenes/notes under the Daily Journal section. Planner and Writer prioritize recent entries and weave them organically into established facts and open hooks.",
+        "",
+        "## 1. Quick Idea Pool",
+        "",
+        "| idea_id | date | status | tag | linked_hooks | idea |",
+        "| --- | --- | --- | --- | --- | --- |",
+        "",
+        "<!-- DAILY_IDEAS_JOURNAL_START -->",
+        "## 2. Daily Journal (Dated Freeform Notes)",
+        "",
+        `### ${date}`,
+        "- (Write today's fresh scene sparks, dialogue snippets, character thoughts, or updates to yesterday's ideas.)",
+        "",
+      ].join("\n");
+    }
+    return [
+      "# 每日灵感创作文档（Discovery 生长模式）",
+      "",
+      "> 创作模式：`discovery`（园丁 / 每日灵感串联）",
+      `> 最后更新：\`${dateTime}\` <!-- DAILY_IDEAS_UPDATED: ${dateTime} -->`,
+      "> 使用说明：本文件随每日灵感持续更新演进——既可在上方「快速灵感池」通过 `pnpm idea add` 速记一句话，也可在下方「每日灵感创作区」按日期（`### YYYY-MM-DD`）自由写场景片段、对话草稿、人物念头或对昨天想法的迭代。Planner 与 Writer 会优先读取最新日期内容并与既成事实、活跃伏笔有机串联。",
+      "",
+      "## 一、快速灵感池（短句速记与串联状态）",
+      "",
+      "| idea_id | 记录日期 | 状态 | 标签 | 建议关联线头 | 灵感碎片内容 |",
+      "| --- | --- | --- | --- | --- | --- |",
+      "",
+      "<!-- DAILY_IDEAS_JOURNAL_START -->",
+      "## 二、每日灵感创作区（按日期持续更新）",
+      "",
+      `### ${date}`,
+      "- （在这里自由写下今天的真实观察、场景片段、对白草稿、人物新念头，或对昨天想法的迭代与推翻。）",
+      "",
+    ].join("\n");
+  }
+
   async ensureControlDocuments(bookId: string, authorIntent?: string): Promise<void> {
     const language = await this.resolveControlDocumentLanguage(bookId);
     await this.ensureControlDocumentsAt(this.bookDir(bookId), language, authorIntent);
@@ -100,6 +186,11 @@ export class StateManager {
     await this.writeIfMissing(
       join(storyDir, "current_focus.md"),
       StateManager.defaultCurrentFocus(language),
+    );
+
+    await this.writeIfMissing(
+      join(storyDir, "daily_ideas.md"),
+      StateManager.defaultDailyIdeas(language),
     );
 
   }

@@ -3305,7 +3305,7 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
   // --- Truth files ---
 
   const TRUTH_FLAT_FILES = [
-    "author_intent.md", "current_focus.md",
+    "author_intent.md", "current_focus.md", "daily_ideas.md",
     "book_rules.md", "current_state.md", "pending_hooks.md", "chapter_summaries.md",
     "style_guide.md", "parent_canon.md", "fanfic_canon.md",
   ];
@@ -5953,10 +5953,13 @@ export function createStudioServer(initialConfig: ProjectConfig, root: string, o
       return c.json({ error: "Runtime diagnostic files are read-only" }, 400);
     }
     const { content } = await c.req.json<{ content: string }>();
+    const contentToWrite = file === "daily_ideas.md"
+      ? StateManager.touchDailyIdeasTimestamp(content)
+      : content;
     const { writeFile: writeFileFs, mkdir: mkdirFs } = await import("node:fs/promises");
     const { dirname: dirnameFs } = await import("node:path");
     await mkdirFs(dirnameFs(resolved), { recursive: true });
-    await writeFileFs(resolved, content, "utf-8");
+    await writeFileFs(resolved, contentToWrite, "utf-8");
     if (file === "book_rules.md") {
       const { rm } = await import("node:fs/promises");
       await rm(join(bookDir, "story", "book_rules.json"), { force: true });
